@@ -1325,6 +1325,15 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 		return
 	}
 	e.mu.Lock()
+	if current := e.calls[ev.CallID]; current != nil && current.sentCallerTransport &&
+		!current.from.IsEmpty() && !ev.From.IsEmpty() && ev.From != current.from {
+		// Source of truth: wasm handle_accept (func 13859, basic.cc): "handle_accept: ignore later accept".
+		answeredBy := current.from
+		e.mu.Unlock()
+		e.c.log.Debug().Str("call_id", ev.CallID).Str("from", ev.From.String()).
+			Str("answered_by", answeredBy.String()).Msg("ignoring later accept from another device")
+		return
+	}
 	var rekeyPeer func(string) error
 	var terminateOthers []types.JID
 	var terminateTo, terminateCreator types.JID
@@ -1727,6 +1736,9 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 			callID = en.AttrGetter().String("call-id")
 		}
 		ackType := ack.AttrGetter().OptionalString("type")
+		if ackType == "offer" && e.onInviteOfferRefused(callID, ack, errCode) {
+			return
+		}
 		if !callAckErrorEndsCall(ackType) {
 			e.c.log.Warn().Str("call_id", callID).Str("ack_type", ackType).Str("error_code", errCode).
 				Msg("server refused a call stanza; call goes on")
@@ -1765,6 +1777,24 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 	if ack.AttrGetter().OptionalString("type") == "offer" {
 		e.sendCallerRelayLatency(callID, ack)
 	}
+}
+
+// onInviteOfferRefused handles an error ack to an offer sent while the call
+// is already up: that offer invited someone new, and refusing it says nothing
+// about the call itself. It reports whether the ack was such an invite.
+func (e *engine) onInviteOfferRefused(callID string, ack *waBinary.Node, errCode string) bool {
+	// Source of truth: wasm handle_offer_nack (func 13860, offer.cc): "reset group call invite state for adding %.*s".
+	m := e.lookup(callID)
+	if m == nil || m.call == nil || m.call.State() != CallPhaseActive {
+		return false
+	}
+	invitee := ack.AttrGetter().OptionalJIDOrEmpty("from")
+	e.c.log.Warn().Str("call_id", callID).Str("invitee", invitee.String()).Str("error_code", errCode).
+		Msg("server refused the invite; call goes on")
+	if fn := m.call.onInviteRefusedFn(); fn != nil {
+		fn(invitee.ToNonAD(), errCode)
+	}
+	return true
 }
 
 // callAckErrorEndsCall reports whether an error ack of this type means the

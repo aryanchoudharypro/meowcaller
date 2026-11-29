@@ -36,6 +36,7 @@ type Call struct {
 	onBatteryLow      func()
 	onMuteRequest     func(by types.JID)
 	onParticipantMute func(user types.JID, muted bool)
+	onInviteRefused   func(user types.JID, code string)
 	muted             bool
 	muteMu            sync.Mutex
 	stats             mediaStatsCounters
@@ -1083,6 +1084,21 @@ func (c *Call) OnMuteState(fn func(muted bool)) {
 	c.mu.Lock()
 	c.onMuteState = fn
 	c.mu.Unlock()
+}
+
+// OnInviteRefused registers a callback fired when the server refuses the
+// offer that invited someone into this call (for example they can't be
+// called). The call itself goes on.
+func (c *Call) OnInviteRefused(fn func(user types.JID, code string)) {
+	c.mu.Lock()
+	c.onInviteRefused = fn
+	c.mu.Unlock()
+}
+
+func (c *Call) onInviteRefusedFn() func(types.JID, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.onInviteRefused
 }
 
 // OnPeerInterruption registers a callback fired when the other side's audio is

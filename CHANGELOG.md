@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — later accepts and refused invites — `implemented`
+
+- Once one of the peer's devices answered, an accept from another of their devices is ignored (wasm `handle_accept`: "ignore later accept"); before, it moved the call's peer and rekeyed media to that device.
+- An error ack to the offer that invites someone into a call that is already up no longer ends the call (wasm `handle_offer_nack` resets that person's invite state). `Call.OnInviteRefused` reports it. Lifecycle tests pass; NOT VALIDATED live.
+
 ### engine — answering device after late preaccepts — `implemented`
 
 - A preaccept that arrives after the peer answered (another of their devices, often the phone) no longer replaces the answering device or its platform. We list that device for the peer when adding someone to a 1:1 call, and the server builds the group roster from it; with the phone listed instead, the person who answered on a companion device was cut out of the group media. Lifecycle test passes; NOT VALIDATED live.

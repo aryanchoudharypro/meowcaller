@@ -661,3 +661,48 @@ func TestLatePreacceptKeepsAnsweringDevice(t *testing.T) {
 		t.Fatalf("invite peer device = %s, want answering device %s", got, answering)
 	}
 }
+
+func TestLaterAcceptFromAnotherDeviceIsIgnored(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.peerLID = peerJID().String()
+	first := peerJID()
+	first.Device = 21
+	second := peerJID()
+	second.Device = 3
+	var rekeyed []string
+	m.rekeyPeer = func(peer string) error {
+		rekeyed = append(rekeyed, peer)
+		return nil
+	}
+
+	eng.onAccept(&events.CallAccept{BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: first}, Data: &waBinary.Node{Tag: "accept"}})
+	eng.onAccept(&events.CallAccept{BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: second}, Data: &waBinary.Node{Tag: "accept"}})
+
+	if len(rekeyed) != 1 || rekeyed[0] != first.String() || m.peerLID != first.String() {
+		t.Fatalf("rekeyed = %v, peer = %s; want only %s", rekeyed, m.peerLID, first)
+	}
+}
+
+func TestRefusedInviteOfferKeepsActiveCall(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	call.setPhase(CallPhaseActive)
+	invitee := types.JID{User: "333333333333333", Server: types.HiddenUserServer}
+	var refused types.JID
+	call.OnInviteRefused(func(user types.JID, code string) { refused = user })
+
+	eng.onCallAck(&waBinary.Node{
+		Tag:   "ack",
+		Attrs: waBinary.Attrs{"class": "call", "type": "offer", "error": "403", "from": invitee},
+		Content: []waBinary.Node{{
+			Tag: "error", Attrs: waBinary.Attrs{"call-id": call.ID()},
+		}},
+	})
+
+	if call.State() != CallPhaseActive {
+		t.Fatalf("phase = %d, want Active", call.State())
+	}
+	if refused != invitee {
+		t.Fatalf("refused invitee = %s, want %s", refused, invitee)
+	}
+}
