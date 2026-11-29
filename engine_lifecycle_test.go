@@ -637,3 +637,27 @@ func TestPeerVideoUpgradeRequestRestartsTheWindow(t *testing.T) {
 		t.Fatalf("a fresh request must be acceptable again: %v", err)
 	}
 }
+
+func TestLatePreacceptKeepsAnsweringDevice(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	capNode := func(tag string) *waBinary.Node {
+		return &waBinary.Node{Tag: tag, Content: []waBinary.Node{{
+			Tag: "capability", Attrs: waBinary.Attrs{"ver": "1"}, Content: []byte{1, 5},
+		}}}
+	}
+	answering := types.JID{User: "222222222222222", Device: 21, Server: types.HiddenUserServer}
+	phone := types.JID{User: "222222222222222", Server: types.HiddenUserServer}
+
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: "CID", From: answering},
+		Data:          capNode("accept"),
+	})
+	eng.onPreAccept(&events.CallPreAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: "CID", From: phone},
+		Data:          capNode("preaccept"),
+	})
+
+	if got := eng.calls[call.ID()].invitePeerDevice.JID; got != answering {
+		t.Fatalf("invite peer device = %s, want answering device %s", got, answering)
+	}
+}

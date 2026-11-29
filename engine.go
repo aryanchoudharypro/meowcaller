@@ -1277,16 +1277,18 @@ func (e *engine) onPreAccept(ev *events.CallPreAccept) {
 	if m.call != nil && m.call.State() == CallPhaseCalling {
 		m.call.setPhase(CallPhaseRinging)
 	}
-	if device, ok := inviteDeviceCapability(ev.From, ev.Data); ok {
-		e.mu.Lock()
-		if current := e.calls[ev.CallID]; current != nil {
+	// A preaccept from another of the peer's devices can arrive after one of
+	// them answered (all of them ring). It must not replace the answering
+	// device: that device is what we list for the peer when we add someone,
+	// and the server builds the group roster from it.
+	e.mu.Lock()
+	if current := e.calls[ev.CallID]; current != nil && !current.sentCallerTransport {
+		if device, ok := inviteDeviceCapability(ev.From, ev.Data); ok {
 			current.invitePeerDevice = device
 		}
-		e.mu.Unlock()
-	}
-	e.mu.Lock()
-	if current := e.calls[ev.CallID]; current != nil && current.call != nil {
-		current.call.setPeerPlatform(ev.RemotePlatform)
+		if current.call != nil {
+			current.call.setPeerPlatform(ev.RemotePlatform)
+		}
 	}
 	e.mu.Unlock()
 	e.c.log.Info().

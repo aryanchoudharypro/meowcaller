@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — answering device after late preaccepts — `implemented`
+
+- A preaccept that arrives after the peer answered (another of their devices, often the phone) no longer replaces the answering device or its platform. We list that device for the peer when adding someone to a 1:1 call, and the server builds the group roster from it; with the phone listed instead, the person who answered on a companion device was cut out of the group media. Lifecycle test passes; NOT VALIDATED live.
+
 ### engine — xpop group relays — `implemented`
 
 - A group relay `te2` that carries `xtoken_id` instead of `token_id` (wasm `fill_relay_info`, "xpop relay") now uses that index into the `<token>` list; before, it fell back to token 0, so the allocation on that relay used another relay's token and media from people on it never arrived. relaylatency answers also endorse relays from the group relay list. Parser test passes; NOT VALIDATED live.
