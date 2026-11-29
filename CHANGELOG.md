@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — xpop group relays — `implemented`
+
+- A group relay `te2` that carries `xtoken_id` instead of `token_id` (wasm `fill_relay_info`, "xpop relay") now uses that index into the `<token>` list; before, it fell back to token 0, so the allocation on that relay used another relay's token and media from people on it never arrived. relaylatency answers also endorse relays from the group relay list. Parser test passes; NOT VALIDATED live.
+
 ### signaling — call link approval toggle — `implemented`
 
 - `Client.SetCallLinkApproval` sends WA Web's `<call to=call><waiting_room_toggle enabled link-token media/></call>` (`WASmaxVoipWaitingRoomToggleCallLinkRPC`), the way WA Web's call link popup turns "approve new participants" on or off before a call. This is what WA Web uses to edit a link; it never sends the wasm's `link_edit`. Builder/ack test passes; NOT VALIDATED live.

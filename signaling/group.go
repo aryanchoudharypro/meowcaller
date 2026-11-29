@@ -111,6 +111,7 @@ type GroupCallRelay struct {
 type GroupCallRelayEndpoint struct {
 	RelayID     uint32
 	TokenID     uint32
+	IsXPop      bool // the token came from xtoken_id
 	AuthTokenID uint32
 	RelayName   string
 	DomainName  string
@@ -515,8 +516,17 @@ func parseGroupRelayEndpoint(node *waBinary.Node) (GroupCallRelayEndpoint, error
 	if endpoint.RelayID, _, err = optionalUint32Attr(attrs, "relay_id"); err != nil {
 		return endpoint, err
 	}
-	if endpoint.TokenID, _, err = optionalUint32Attr(attrs, "token_id"); err != nil {
+	var hasToken bool
+	if endpoint.TokenID, hasToken, err = optionalUint32Attr(attrs, "token_id"); err != nil {
 		return endpoint, err
+	}
+	if !hasToken {
+		// Source of truth: wasm fill_relay_info (func 14017, transport.cc): a te2 with
+		// xtoken_id instead of token_id is an "xpop" relay; xtoken_id indexes the
+		// same <token> list.
+		if endpoint.TokenID, endpoint.IsXPop, err = optionalUint32Attr(attrs, "xtoken_id"); err != nil {
+			return endpoint, err
+		}
 	}
 	if endpoint.AuthTokenID, _, err = optionalUint32Attr(attrs, "auth_token_id"); err != nil {
 		return endpoint, err

@@ -1219,6 +1219,14 @@ func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 			}
 		}
 	}
+	// A 1:1 call that grew into a group call has the group's relay list too.
+	if m.groupUpdate != nil && m.groupUpdate.Relay != nil {
+		for _, ep := range m.groupUpdate.Relay.Endpoints {
+			if ep.RelayName != "" {
+				offered[ep.RelayName] = true
+			}
+		}
+	}
 	e.mu.Unlock()
 
 	// Group probes name the relay transaction they measured, and WA's
@@ -2498,7 +2506,7 @@ func parseRelayData(node *waBinary.Node) *relayData {
 		ep := relayEndpoint{
 			relayID:     attrUint(child, "relay_id"),
 			relayName:   child.AttrGetter().String("relay_name"),
-			tokenID:     attrUint(child, "token_id"),
+			tokenID:     relayTokenID(child),
 			authTokenID: attrUint(child, "auth_token_id"),
 			isFNA:       child.AttrGetter().String("is_fna") == "1",
 			te2:         ab,
@@ -2650,4 +2658,15 @@ func (e *engine) sendDuration(callID string, m *engineCall, call *Call) {
 		}
 		e.c.log.Debug().Str("call_id", callID).Msg("sent duration")
 	}()
+}
+
+// relayTokenID is a te2's token index: token_id, or xtoken_id on an "xpop"
+// relay (wasm fill_relay_info, func 14017).
+func relayTokenID(child *waBinary.Node) uint32 {
+	if _, ok := child.Attrs["token_id"]; !ok {
+		if _, ok := child.Attrs["xtoken_id"]; ok {
+			return attrUint(child, "xtoken_id")
+		}
+	}
+	return attrUint(child, "token_id")
 }

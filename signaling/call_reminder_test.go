@@ -54,3 +54,15 @@ func TestBuildCallLinkApprovalToggle(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGroupRelayEndpointXTokenID(t *testing.T) {
+	node := waBinary.Node{Tag: "te2", Attrs: waBinary.Attrs{"relay_id": "0", "relay_name": "del3c02", "xtoken_id": "2", "c2r_rtt": "8"},
+		Content: []byte{57, 144, 49, 50, 0x0d, 0x96}}
+	ep, err := parseGroupRelayEndpoint(&node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.TokenID != 2 || !ep.IsXPop {
+		t.Fatalf("want token 2 from xtoken_id, got %+v", ep)
+	}
+}
