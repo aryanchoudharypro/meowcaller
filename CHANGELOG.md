@@ -7,6 +7,12 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — ring timeouts like WA Web — `implemented`
+
+- An incoming call that is still ringing after 60 s ends here as missed (reason `timeout`), as WA Web's callee ringing timeout does; nothing is sent. Before, a call whose caller had given up kept ringing until someone touched it, and answering it then did nothing.
+- A call we place now rings for the server's `caller_timeout` (voip_settings `options.caller_timeout`, 90 s when absent, as in WA Web) instead of a fixed 60 s.
+- Hanging up or timing out a 1:1 call nobody answered sends the terminate to every device the offer rang (wasm `fanout_terminate_if_peer_is_md`), so the callee's linked devices stop ringing too. Lifecycle tests pass; NOT VALIDATED live.
+
 ### engine — group stanzas to the in-call device — `implemented`
 
 - A mute request, our mute state and the transport notice for one group call participant now go to the device they are in the call on (the roster device with a pid), not their bare user JID, which only reached their phone when they had answered on a linked device. Unit test passes; NOT VALIDATED live.

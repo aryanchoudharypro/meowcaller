@@ -721,3 +721,73 @@ func TestInCallDevicePrefersRosterDeviceWithPID(t *testing.T) {
 		t.Fatalf("no devices = %s, want bare %s", got, user)
 	}
 }
+
+func TestUnansweredHangupRingsOffEveryOfferedDevice(t *testing.T) {
+	phone, companion := peerJID(), peerJID()
+	phone.Device, companion.Device = 0, 21
+	eng, call := testEngineWithOutgoingCallToDevices([]types.JID{phone, companion})
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+
+	if err := call.Hangup(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sent) != 1 {
+		t.Fatalf("sent %d stanzas, want one terminate", len(sent))
+	}
+	dest, ok := sent[0].GetChildren()[0].GetOptionalChildByTag("destination")
+	if !ok || len(dest.GetChildren()) != 2 {
+		t.Fatalf("terminate = %#v, want a destination listing both devices", sent[0])
+	}
+}
+
+func TestCallerTimeoutFollowsVoipSettings(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.offerSentAt = time.Now()
+	fired := make(chan struct{})
+	m.ringTimer = time.AfterFunc(time.Hour, func() { close(fired) })
+
+	eng.applyCallerTimeout(m, 1, call.ID())
+
+	select {
+	case <-fired:
+	case <-time.After(3 * time.Second):
+		t.Fatal("caller_timeout=1 did not move the ring timer")
+	}
+	vs, err := signaling.ParseVoipSettings([]byte(`{"options":{"caller_timeout":"90"}}`))
+	if err != nil || vs.CallerTimeout != 90 {
+		t.Fatalf("caller_timeout = %v (%v), want 90", vs, err)
+	}
+}
+
+func TestIncomingCallRingsOutAsMissed(t *testing.T) {
+	eng, call := testEngineWithIncomingCall("RING")
+	eng.sendCallNode = func(context.Context, waBinary.Node) error {
+		t.Fatal("ring-out sent a stanza")
+		return nil
+	}
+	var reason string
+	call.OnEnd(func(got string) { reason = got })
+
+	eng.endRingingIncoming(call)
+
+	if call.State() != CallPhaseEnded || reason != "timeout" {
+		t.Fatalf("state = %d, reason %q; want Ended, timeout", call.State(), reason)
+	}
+}
+
+func TestAnsweredIncomingCallDoesNotRingOut(t *testing.T) {
+	eng, call := testEngineWithIncomingCall("RING")
+	eng.calls["RING"].answered = true
+
+	eng.endRingingIncoming(call)
+
+	if call.State() == CallPhaseEnded {
+		t.Fatal("answered call ended by the ring timeout")
+	}
+}

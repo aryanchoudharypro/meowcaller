@@ -71,6 +71,9 @@ type VoipSettings struct {
 	// with Protect IP they gate the direct path.
 	DisableP2P   bool
 	EnableWebP2P bool
+	// CallerTimeout mirrors options.caller_timeout: seconds an outgoing 1:1
+	// call rings before the caller gives up; 0 if absent.
+	CallerTimeout int
 }
 
 // MaxAudioRate is the highest audio sampling rate these settings let a call
@@ -172,6 +175,7 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 			NetHealthMaxSounds    flexString  `json:"net_health_max_sound_alert_audio"`
 			DisableP2P            flexString  `json:"disable_p2p"`
 			EnableWebP2P          flexString  `json:"enable_web_p2p"`
+			CallerTimeout         flexString  `json:"caller_timeout"`
 		} `json:"options"`
 		AudioInit struct {
 			DriverSamplingRateMax flexString `json:"driver_sampling_rate_max"`
@@ -208,6 +212,7 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 		NetHealthMaxSounds:     atoiOrZero(string(doc.Options.NetHealthMaxSounds)),
 		DisableP2P:             settingIsOn(string(doc.Options.DisableP2P)),
 		EnableWebP2P:           settingIsOn(string(doc.Options.EnableWebP2P)),
+		CallerTimeout:          atoiOrZero(string(doc.Options.CallerTimeout)),
 	}
 	lg.Debug().
 		Bool("use_mlow_codec_v1", vs.UseMlowCodecV1).

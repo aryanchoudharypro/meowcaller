@@ -89,7 +89,12 @@ type engineCall struct {
 	offeredDevices       []types.JID
 	peerBareJID          types.JID
 	notifiedOtherDevices bool
-	sentCallerTransport  bool // our <transport> answering the callee's accept went out
+	// ringTimer ends the call if nobody answers in time: the caller timeout for
+	// a call we placed (offerSentAt is when it started), the callee ringing
+	// timeout for one we received.
+	ringTimer           *time.Timer
+	offerSentAt         time.Time
+	sentCallerTransport bool // our <transport> answering the callee's accept went out
 
 	direction  CallDirection
 	codec      AudioCodec // audio codec for this call: voip_settings, gated by the peer's capability
@@ -706,15 +711,85 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 	e.c.log.Info().Str("call_id", callID).Bool("video", opts.Video).Msg("offer sent; media starts when the relay endpoint arrives")
 	e.c.diag.Emit("meta", map[string]any{"event": "offer_sent", "call_id": callID, "peer_lid": peerLID.String(), "direction": "out", "video": opts.Video})
 	if CallerRingTimeout > 0 {
-		time.AfterFunc(CallerRingTimeout, func() { e.endUnanswered(call) })
+		e.mu.Lock()
+		m.offerSentAt = time.Now()
+		m.ringTimer = time.AfterFunc(CallerRingTimeout, func() { e.endUnanswered(call) })
+		e.mu.Unlock()
 	}
 	return call, nil
 }
 
 // CallerRingTimeout is how long a call we placed rings before we give up on it
-// when nobody has answered (WhatsApp's caller_timeout, which its server can
-// tune; 60 s is the usual ring time). Zero turns the timer off.
-var CallerRingTimeout = 60 * time.Second
+// when nobody has answered. The server's voip_settings caller_timeout replaces
+// it once the offer ack arrives; 90 s is WA Web's default for that setting.
+// Zero turns the timer off.
+var CallerRingTimeout = 90 * time.Second
+
+// CalleeRingTimeout is how long an incoming call rings here before it is
+// dropped as missed when the caller's terminate never reaches this device
+// (WA Web's callee ringing timeout). Zero turns the timer off.
+var CalleeRingTimeout = 60 * time.Second
+
+// applyCallerTimeout moves the caller timeout of a ringing 1:1 call we placed
+// to the server's caller_timeout, counted from when the offer went out.
+// e.mu must be held.
+func (e *engine) applyCallerTimeout(m *engineCall, seconds int, callID string) {
+	// Source of truth: WA Web WAWebVoipHandleNativeCallEvent ("voip: setting caller timeout for outgoing call", options.caller_timeout, default 90 s).
+	if seconds <= 0 || m.ringTimer == nil || m.group || m.direction != CallDirectionOutgoing {
+		return
+	}
+	timeout := time.Duration(seconds) * time.Second
+	remaining := max(time.Until(m.offerSentAt.Add(timeout)), 0)
+	m.ringTimer.Reset(remaining)
+	e.c.log.Debug().Str("call_id", callID).Int("caller_timeout_s", seconds).Msg("caller timeout set from voip_settings")
+}
+
+// unansweredTerminate builds the <terminate> for a 1:1 call we placed that
+// nobody answered, fanned out to every device the offer rang.
+func unansweredTerminate(m *engineCall, callID string, reason *string) waBinary.Node {
+	// Source of truth: wasm fanout_terminate_if_peer_is_md (func 13855, offer.cc).
+	to := m.from
+	var devices []types.JID
+	if !m.peerBareJID.IsEmpty() && len(m.offeredDevices) > 0 {
+		to, devices = m.peerBareJID, m.offeredDevices
+	}
+	return signaling.BuildTerminate(&signaling.TerminateParams{
+		CallID: callID, To: to, CallCreator: m.creator, Reason: reason, TargetDevices: devices,
+	})
+}
+
+// armCalleeRingTimeout starts the callee ringing timeout for an incoming call.
+func (e *engine) armCalleeRingTimeout(m *engineCall, call *Call) {
+	// Source of truth: WA Web WAWebVoipHandleNativeCallEvent ("voip: callee ringing timeout set").
+	if CalleeRingTimeout <= 0 {
+		return
+	}
+	e.mu.Lock()
+	m.ringTimer = time.AfterFunc(CalleeRingTimeout, func() { e.endRingingIncoming(call) })
+	e.mu.Unlock()
+}
+
+// endRingingIncoming drops an incoming call that is still ringing once the
+// callee ringing timeout passes. Nothing is sent: the caller ends the call on
+// its own timeout.
+func (e *engine) endRingingIncoming(call *Call) {
+	// Source of truth: WA Web WAWebVoipHandleNativeCallEvent ("voip: callee ringing timeout fired", 60 s in CallState.ReceivedCall).
+	if call == nil || call.State() != CallPhaseRinging {
+		return
+	}
+	m := e.lookup(call.id)
+	if m == nil {
+		return
+	}
+	e.mu.Lock()
+	answered := m.answered
+	e.mu.Unlock()
+	if answered {
+		return
+	}
+	e.c.log.Info().Str("call_id", call.id).Msg("incoming call rang out; ending it as missed")
+	e.finishCall(call.id, "timeout")
+}
 
 // endUnanswered hangs up a call we placed that nobody picked up, telling the
 // callee's devices it timed out so they stop ringing.
@@ -727,7 +802,9 @@ func (e *engine) endUnanswered(call *Call) {
 		return
 	}
 	reason := "timeout"
-	term := signaling.BuildTerminate(&signaling.TerminateParams{CallID: call.id, To: m.from, CallCreator: m.creator, Reason: &reason})
+	e.mu.Lock()
+	term := unansweredTerminate(m, call.id, &reason)
+	e.mu.Unlock()
 	term.Attrs["id"] = e.nextCallNodeID()
 	e.c.log.Info().Str("call_id", call.id).Msg("nobody answered; ending the call as timed out")
 	e.finishCall(call.id, "timeout")
@@ -852,6 +929,7 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 		e.c.log.Warn().Err(err).Str("call_id", ev.CallID).Msg("preaccept failed")
 	}
 
+	e.armCalleeRingTimeout(m, call)
 	if fn := e.c.incomingCallHandler(); fn != nil {
 		fn(call)
 	}
@@ -912,6 +990,7 @@ func (e *engine) onGroupOffer(ev *events.CallOffer, update groupCallUpdate) {
 		return
 	}
 	e.c.log.Info().Str("call_id", ev.CallID).Bool("video", isVideo).Msg("active group invite preaccepted")
+	e.armCalleeRingTimeout(m, call)
 	if fn := e.c.incomingCallHandler(); fn != nil {
 		fn(call)
 	}
@@ -1111,6 +1190,12 @@ func (e *engine) hangup(c *Call) error {
 		to, creator = m.from, m.creator
 	}
 	term := signaling.BuildTerminate(&signaling.TerminateParams{CallID: c.id, To: to, CallCreator: creator})
+	if m != nil && !m.group && m.direction == CallDirectionOutgoing && !c.isPeerAccepted() {
+		// Nobody answered yet, so every device the offer rang is still ringing.
+		e.mu.Lock()
+		term = unansweredTerminate(m, c.id, nil)
+		e.mu.Unlock()
+	}
 	term.Attrs["id"] = e.nextCallNodeID()
 	if c.State() == CallPhaseWaitingRoom && m != nil && !m.creator.IsEmpty() {
 		// A waiting user is not a member yet; WA's engine leaves with waiting_room_leave.
@@ -1549,6 +1634,7 @@ func (e *engine) applyVoipSettingsCodec(m *engineCall, node *waBinary.Node, call
 			m.localCodec = selectAudioCodec(vs)
 			m.maxAudioRate = vs.MaxAudioRate()
 			m.p2pSettings = p2p.VoipSettings{DisableP2P: vs.DisableP2P, EnableWebP2P: vs.EnableWebP2P}
+			e.applyCallerTimeout(m, vs.CallerTimeout, callID)
 			e.lastMaxAudioRate = m.maxAudioRate
 			if m.call != nil {
 				m.call.dtx.Store(vs.DTX)
@@ -2139,6 +2225,9 @@ func (e *engine) finishCall(callID, reason string) {
 		m.waitingRoomCancel = nil
 		heartbeatCancel = m.heartbeatCancel
 		m.heartbeatCancel = nil
+		if m.ringTimer != nil {
+			m.ringTimer.Stop()
+		}
 		clear(m.groupRawEpoch)
 		m.groupRawEpoch = nil
 		receivers = m.groupReceivers
