@@ -706,3 +706,18 @@ func TestRefusedInviteOfferKeepsActiveCall(t *testing.T) {
 		t.Fatalf("refused invitee = %s, want %s", refused, invitee)
 	}
 }
+
+func TestInCallDevicePrefersRosterDeviceWithPID(t *testing.T) {
+	user := types.JID{User: "222222222222222", Server: types.HiddenUserServer}
+	companion := user
+	companion.Device = 21
+	p := groupCallParticipant{JID: user, State: "connected", Devices: []groupCallDevice{
+		{JID: user}, {JID: companion, PID: 2, HasPID: true},
+	}}
+	if got := inCallDevice(p); got != companion {
+		t.Fatalf("in-call device = %s, want %s", got, companion)
+	}
+	if got := inCallDevice(groupCallParticipant{JID: companion}); got != user {
+		t.Fatalf("no devices = %s, want bare %s", got, user)
+	}
+}

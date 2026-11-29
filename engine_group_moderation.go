@@ -107,13 +107,13 @@ func (e *engine) requestPeerMute(ctx context.Context, callID, user string) error
 		e.c.log.Debug().Err(err).Str("call_id", callID).Str("target", p.JID.ToNonAD().String()).Msg("not asking participant to mute")
 		return err
 	}
-	node := signaling.BuildMuteRequest(callID, p.JID.ToNonAD(), creator, e.nextCallNodeID())
+	node := signaling.BuildMuteRequest(callID, inCallDevice(p), creator, e.nextCallNodeID())
 	if err := e.transmitCallNode(ctx, node); err != nil {
 		e.dropMuteRequest(callID, p.JID.User)
 		e.c.log.Warn().Err(err).Str("call_id", callID).Msg("send mute request failed")
 		return fmt.Errorf("meowcaller: send mute request: %w", err)
 	}
-	e.c.log.Info().Str("call_id", callID).Str("target", p.JID.ToNonAD().String()).Msg("asked participant to mute")
+	e.c.log.Info().Str("call_id", callID).Str("target", inCallDevice(p).String()).Msg("asked participant to mute")
 	return nil
 }
 

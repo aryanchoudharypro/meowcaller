@@ -124,7 +124,8 @@ func (e *engine) announceMuteOnAccept(c *Call) {
 }
 
 // connectedGroupPeers lists the other connected participants of a group call
-// we are connected in, as bare user JIDs; nil for a 1:1 call.
+// we are connected in, each as the device it is in the call on; nil for a
+// 1:1 call.
 func (e *engine) connectedGroupPeers(callID string) []types.JID {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -136,10 +137,31 @@ func (e *engine) connectedGroupPeers(callID string) []types.JID {
 	var peers []types.JID
 	for _, p := range m.groupUpdate.Participants {
 		if p.State == "connected" && p.JID.User != self.User {
-			peers = append(peers, p.JID.ToNonAD())
+			peers = append(peers, inCallDevice(p))
 		}
 	}
 	return peers
+}
+
+// inCallDevice is the device a participant is in the call on: the roster
+// device the server gave a pid, else their only device. A stanza for one
+// participant goes there, because a bare user JID reaches only their phone
+// and misses a linked device that answered.
+func inCallDevice(p groupCallParticipant) types.JID {
+	// Source of truth: wasm wa_call_request_peer_mute_in_group_call (func 13208, in_call_actions.cc) sends to the participant's active device.
+	var only types.JID
+	for _, d := range p.Devices {
+		if d.HasPID && !d.JID.IsEmpty() {
+			return d.JID
+		}
+		if len(p.Devices) == 1 {
+			only = d.JID
+		}
+	}
+	if !only.IsEmpty() {
+		return only
+	}
+	return p.JID.ToNonAD()
 }
 
 // announceMuteToNewPeers sends our mute state to each participant that has

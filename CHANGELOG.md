@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — group stanzas to the in-call device — `implemented`
+
+- A mute request, our mute state and the transport notice for one group call participant now go to the device they are in the call on (the roster device with a pid), not their bare user JID, which only reached their phone when they had answered on a linked device. Unit test passes; NOT VALIDATED live.
+
 ### engine — later accepts and refused invites — `implemented`
 
 - Once one of the peer's devices answered, an accept from another of their devices is ignored (wasm `handle_accept`: "ignore later accept"); before, it moved the call's peer and rekeyed media to that device.
