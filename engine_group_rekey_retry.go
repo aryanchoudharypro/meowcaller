@@ -65,22 +65,6 @@ func (e *engine) onEncRekeyRetry(node *waBinary.Node) {
 		log.Warn().Msg("refusing group rekey retry past the retry cap")
 		return
 	}
-	e.mu.Lock()
-	m := e.calls[retry.CallID]
-	if m == nil || !m.group || !m.hasGroupEpoch || len(m.groupRawEpoch) != 32 {
-		e.mu.Unlock()
-		log.Debug().Msg("group rekey retry for a call without a key epoch; ignoring")
-		return
-	}
-	rawKey := append([]byte(nil), m.groupRawEpoch...)
-	transactionID := m.groupEpochTxID
-	creator := m.creator
-	e.mu.Unlock()
-	defer clear(rawKey)
-	if creator.IsEmpty() {
-		creator = retry.CallCreator
-	}
-
 	ctx := context.Background()
 	target := retry.From
 	if target.Server == types.DefaultUserServer {
@@ -89,10 +73,32 @@ func (e *engine) onEncRekeyRetry(node *waBinary.Node) {
 		}
 	}
 	e.dropStaleSession(ctx, target, retry.RegistrationID, log)
+	e.sendGroupEpochTo(ctx, retry.CallID, retry.CallCreator, target, retry.Count, log)
+}
+
+// sendGroupEpochTo sends the call's current shared epoch to one device. count
+// is the requester's retry count, 0 when nobody asked.
+func (e *engine) sendGroupEpochTo(ctx context.Context, callID string, fallbackCreator, target types.JID, count int, log zerolog.Logger) {
+	// Source of truth: WA VoIP wasm make_and_send_rekey_msg (func 13620, call_signaling_sender.cc) sends one participant the current keys.
+	e.mu.Lock()
+	m := e.calls[callID]
+	if m == nil || !m.group || !m.hasGroupEpoch || len(m.groupRawEpoch) != 32 {
+		e.mu.Unlock()
+		log.Debug().Msg("no group key epoch to send; ignoring")
+		return
+	}
+	rawKey := append([]byte(nil), m.groupRawEpoch...)
+	transactionID := m.groupEpochTxID
+	creator := m.creator
+	e.mu.Unlock()
+	defer clear(rawKey)
+	if creator.IsEmpty() {
+		creator = fallbackCreator
+	}
 
 	ciphertext, encType, needIdentity, err := encryptCallKeyForDevice(ctx, e.c.wa, target, rawKey)
 	if err != nil {
-		log.Warn().Err(err).Msg("encrypt group epoch for retry failed")
+		log.Warn().Err(err).Msg("encrypt group epoch failed")
 		return
 	}
 	var deviceIdentity []byte
@@ -106,21 +112,34 @@ func (e *engine) onEncRekeyRetry(node *waBinary.Node) {
 	// message's enc does; WA's make_and_send_rekey_msg logs a retry count but
 	// its wire form isn't confirmed.
 	rekey, err := signaling.BuildGroupEncRekey(signaling.GroupEncRekeyParams{
-		CallID: retry.CallID, To: target, CallCreator: creator,
+		CallID: callID, To: target, CallCreator: creator,
 		TransactionID: transactionID, RequestID: e.nextCallNodeID(),
 		DeviceKey:      signaling.OfferDeviceKey{DeviceJid: target, Ciphertext: ciphertext, EncType: encType},
 		DeviceIdentity: deviceIdentity,
-		RetryCount:     retry.Count,
+		RetryCount:     count,
 	})
 	if err != nil {
-		log.Warn().Err(err).Msg("build group epoch retry failed")
+		log.Warn().Err(err).Msg("build group epoch failed")
 		return
 	}
 	if err = e.transmitCallNode(ctx, rekey); err != nil {
-		log.Warn().Err(err).Msg("send group epoch retry failed")
+		log.Warn().Err(err).Msg("send group epoch failed")
 		return
 	}
 	log.Info().Uint32("transaction_id", transactionID).Str("enc_type", encType).Msg("resent group epoch")
+}
+
+// onStaleSenderKeys answers a participant whose audio still carries the keys
+// from before the current epoch, seconds after we installed it: it never took
+// the epoch in (WA ignores an enc_rekey that reaches it while the call is
+// still 1:1 for it, or from someone not yet connected for it), so it is sent
+// the epoch again, as WA's engine unicasts the keys to a participant that
+// missed them (handle_group_call_tos_accepted).
+func (e *engine) onStaleSenderKeys(callID string, device types.JID) {
+	// Source of truth: WA VoIP wasm handle_enc_rekey (func 13635, group_call.cc) drops such enc_rekeys; handle_group_call_tos_accepted (func 13717) resends with make_and_send_rekey_msg.
+	log := e.c.log.With().Str("call_id", callID).Stringer("device_jid", device).Logger()
+	log.Info().Msg("participant still sends on the keys from before the group epoch; sending it the epoch")
+	e.sendGroupEpochTo(context.Background(), callID, types.EmptyJID, device, 0, log)
 }
 
 // dropStaleSession deletes our Signal session with dev when it was set up

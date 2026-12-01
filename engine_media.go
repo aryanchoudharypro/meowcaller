@@ -20,6 +20,7 @@ import (
 	"github.com/purpshell/meowcaller/srtp"
 	"github.com/purpshell/meowcaller/stun"
 	"github.com/rs/zerolog"
+	"go.mau.fi/whatsmeow/types"
 )
 
 // The live-relay media loop: connect+allocate to the elected relay, then run the
@@ -595,6 +596,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		audioReceivers.fastAudioClock = func() bool {
 			return call != nil && (call.AudioRate() > SampleRate || call.peerClock48k.Load())
 		}
+		audioReceivers.onStaleSender = func(device types.JID) { e.onStaleSenderKeys(callID, device) }
 		unpublishedReceivers := audioReceivers
 		defer func() {
 			if unpublishedReceivers != nil {

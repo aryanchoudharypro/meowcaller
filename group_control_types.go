@@ -67,6 +67,10 @@ type groupCallRelayEndpoint struct {
 	HasProtocol bool
 	IPv4        string
 	Port        uint16
+	// RTT is the server's client-to-relay round trip for us (c2r_rtt), in ms.
+	RTT uint32
+	// Address is the te2 payload: IPv4 and port, or IPv6 and port.
+	Address []byte
 }
 
 type groupCallEncRekey struct {
@@ -156,6 +160,7 @@ func groupCallUpdateFromSignaling(update signaling.GroupCallUpdate) groupCallUpd
 				AuthTokenID: endpoint.AuthTokenID, RelayName: endpoint.RelayName,
 				IsFNA: endpoint.IsFNA, HasProtocol: endpoint.HasProtocol,
 				IPv4: endpoint.IPv4, Port: endpoint.Port,
+				RTT: endpoint.RTT, Address: bytes.Clone(endpoint.Address),
 			}
 		}
 	}

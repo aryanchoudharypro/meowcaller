@@ -38,6 +38,9 @@ func (e *engine) onUnknownCallEvent(node *waBinary.Node) {
 		if outcome == groupUpdateApplied {
 			e.announceMuteToNewPeers(update.CallID)
 		}
+		if outcome != groupUpdateStale {
+			e.sendGroupRelayLatencies(update.CallID)
+		}
 		if outcome == groupUpdateApplied && update.RekeyRequested {
 			if fanoutErr := e.distributeRequestedGroupEpoch(context.Background(), committed); fanoutErr != nil {
 				e.c.log.Warn().Err(fanoutErr).Str("call_id", update.CallID).Msg("group rekey fanout failed")

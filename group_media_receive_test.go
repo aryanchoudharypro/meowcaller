@@ -1582,3 +1582,47 @@ func TestPreviousKeysOnlyDiagnoseAFailedPacket(t *testing.T) {
 		t.Fatal("the failure was not diagnosed as the pre-rekey keys")
 	}
 }
+
+// A participant that missed the epoch (it was still 1:1 for them when it came)
+// keeps sending on the old keys: after a few seconds of that, it is sent the
+// epoch once.
+func TestStaleSenderIsReportedOncePerEpoch(t *testing.T) {
+	callKey := iota32()
+	self := mediaTestJID("111111111111111", 14)
+	peer := mediaTestJID("222222222222222", 0)
+	added := mediaTestJID("333333333333333", 43)
+	pending := mediaTestJID("444444444444444", 63)
+	registry, err := newParticipantReceiveRegistry("CID", callKey, self.String(), peer.String(), nil)
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	reported := make(chan types.JID, 4)
+	registry.onStaleSender = func(device types.JID) { reported <- device }
+	if err = registry.ApplyGroupUpdate(mediaTestGroupUpdate(self, peer, added, pending, 17, true)); err != nil {
+		t.Fatalf("apply roster: %v", err)
+	}
+	if err = registry.ApplyGroupRawEpoch(17, bytes.Repeat([]byte{0x5a}, 32)); err != nil {
+		t.Fatalf("apply raw epoch: %v", err)
+	}
+	old, _ := protectParticipantRTP(t, callKey, self, peer, 0, rtp.RtpPayloadTypeOpus, []byte{0x01, 0x02})
+	for n := range 2 * staleSenderKeyPackets {
+		if _, ok := registry.DecodeAudio(old); ok {
+			t.Fatal("audio on the pre-rekey keys was accepted")
+		}
+		if n == staleSenderKeyPackets-2 && len(reported) != 0 {
+			t.Fatal("reported before the stale packets added up")
+		}
+	}
+	select {
+	case device := <-reported:
+		if device.User != peer.User {
+			t.Fatalf("reported %v, want %v", device, peer)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the stale sender wasn't reported")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if len(reported) != 0 {
+		t.Fatal("reported the same sender twice in one epoch")
+	}
+}

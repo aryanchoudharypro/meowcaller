@@ -89,7 +89,15 @@ type participantAudioReceiver struct {
 	// keyMismatchNoted is set once this receiver's audio failure has been
 	// diagnosed since the last epoch, so the diagnosis logs once.
 	keyMismatchNoted bool
+	// staleKeyPackets counts this receiver's audio packets since the last
+	// epoch that still carry the keys from before it.
+	staleKeyPackets int
 }
+
+// staleSenderKeyPackets is how many audio packets on the keys from before an
+// epoch (about three seconds of 60 ms frames) make us send that participant
+// the epoch, past the few that were in flight when it changed.
+const staleSenderKeyPackets = 50
 
 type installedGroupRawEpoch struct {
 	transactionID uint32
@@ -145,6 +153,9 @@ type participantReceiveRegistry struct {
 	// fastAudioClock, when set, says the peer's audio RTP clock may run above
 	// 16 kHz (super-wideband or the 48 kHz clock is on), so it is measured.
 	fastAudioClock func() bool
+	// onStaleSender, when set, is called once per epoch for a participant
+	// whose audio stays on the keys from before it.
+	onStaleSender  func(device types.JID)
 	byDeviceID     map[string]*participantAudioReceiver
 	byPID          map[uint32]*participantAudioReceiver
 	bySSRC         map[uint32]*participantAudioReceiver
@@ -728,6 +739,7 @@ func (r *participantReceiveRegistry) installPreparedGroupRawEpochLocked(prepared
 	}
 	for receiver, keys := range prepared.receiveKeys {
 		receiver.keyMismatchNoted = false
+		receiver.staleKeyPackets = 0
 		receiver.pipe.installRecvKeysPreservingROC(keys)
 		receiver.videoPipe.installRecvKeysPreservingROC(keys)
 		receiver.appDataPipe.installRecvKeysPreservingROC(keys)
@@ -976,6 +988,7 @@ func (r *participantReceiveRegistry) DecodeAudio(packet []byte) (decodedParticip
 			Uint32("ssrc", header.Ssrc).
 			Str("participant_id", receiver.participantID).
 			Msg("participant audio failed authentication")
+		stale := r.hasEpoch && receiver.staleKeyPackets < staleSenderKeyPackets && receiver.pipe.matchesPrevRecvKeys(packet)
 		if !receiver.keyMismatchNoted {
 			receiver.keyMismatchNoted = true
 			r.log.Info().
@@ -984,8 +997,14 @@ func (r *participantReceiveRegistry) DecodeAudio(packet []byte) (decodedParticip
 				Str("participant_id", receiver.participantID).
 				Bool("has_epoch", r.hasEpoch).
 				Uint32("epoch_transaction_id", r.installedEpoch.transactionID).
-				Bool("matches_previous_keys", receiver.pipe.matchesPrevRecvKeys(packet)).
+				Bool("matches_previous_keys", stale).
 				Msg("participant audio does not match the current group key")
+		}
+		if stale {
+			receiver.staleKeyPackets++
+			if receiver.staleKeyPackets == staleSenderKeyPackets && r.onStaleSender != nil && !receiver.deviceJID.IsEmpty() {
+				go r.onStaleSender(receiver.deviceJID)
+			}
 		}
 		return decodedParticipantAudio{}, false
 	}

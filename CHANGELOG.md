@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — group relay latencies and missed epochs — `implemented`
+
+- On each group relay block (a new relay transaction, or someone newly connected) we now tell every connected participant our latency to each relay of the block, one `relaylatency` per relay with the server's `c2r_rtt` and the block's `transaction-id`, as WA's engine does (`send_or_enqueue_relay_latency`, `serialize_relay_latency`). Phones elect the group relay from everyone's reports (`set_remote_relay_latencies`, `find_best_relay`); with no report from us, the one phone left after someone hung up kept its old relay, which was not in the new block, and nothing reached either side.
+- A participant whose audio is still on the keys from before the current epoch after about three seconds (50 packets) is sent the epoch once. WA ignores an `enc_rekey` that reaches it while the call is still 1:1 for it (`handle_enc_rekey`), so the original peer of a 1:1 call that grew into a group call kept sending on the 1:1 keys and nobody heard it. Unit tests pass; NOT VALIDATED live.
+
 ### engine — ring timeouts like WA Web — `implemented`
 
 - An incoming call that is still ringing after 60 s ends here as missed (reason `timeout`), as WA Web's callee ringing timeout does; nothing is sent. Before, a call whose caller had given up kept ringing until someone touched it, and answering it then did nothing.

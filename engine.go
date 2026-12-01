@@ -161,6 +161,11 @@ type engineCall struct {
 	// muteAnnounced is the connected participants (by user) we have told our
 	// mute state since they connected.
 	muteAnnounced map[string]bool
+	// relayLatencyTransaction is the group relay transaction we last reported
+	// our relay latencies for, and relayLatencySent the participants (by user)
+	// that got that report.
+	relayLatencyTransaction uint32
+	relayLatencySent        map[string]bool
 
 	// answered is set by the first Answer. WA Web takes only the first press
 	// of Accept or Decline (one in-flight ref guards both buttons); an
