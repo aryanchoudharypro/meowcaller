@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/purpshell/meowcaller/signaling"
 	waBinary "go.mau.fi/whatsmeow/binary"
@@ -232,7 +234,17 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 	}
 	stored, outcome := mergeGroupUpdate(m.groupUpdate, update)
 	if outcome == groupUpdateStale {
+		var heldTransactionID uint32
+		if m.groupUpdate != nil {
+			heldTransactionID = m.groupUpdate.TransactionID
+		}
 		e.mu.Unlock()
+		e.c.log.Debug().
+			Str("call_id", update.CallID).
+			Uint32("transaction_id", update.TransactionID).
+			Uint32("held_transaction_id", heldTransactionID).
+			Strs("participants", groupRosterSummary(update)).
+			Msg("group update ignored as stale")
 		return groupCallUpdate{}, groupUpdateStale
 	}
 	if outcome == groupUpdateRelayOnly {
@@ -287,6 +299,7 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 		Uint32("transaction_id", update.TransactionID).
 		Bool("has_relay", stored.Relay != nil).
 		Bool("rekey_requested", update.RekeyRequested).
+		Strs("participants", groupRosterSummary(stored)).
 		Msg("group update installed")
 
 	if waitingRoomCancel != nil {
@@ -524,6 +537,25 @@ func cloneGroupCallUpdate(update groupCallUpdate) groupCallUpdate {
 		relay.AuthTokens = cloneByteSlices(update.Relay.AuthTokens)
 		relay.Endpoints = append([]groupCallRelayEndpoint(nil), update.Relay.Endpoints...)
 		out.Relay = &relay
+	}
+	return out
+}
+
+// groupRosterSummary renders a roster for the call log, one entry per
+// participant: "<jid> <state> [<device>:<pid>|-, ...]".
+func groupRosterSummary(update groupCallUpdate) []string {
+	// Source of truth: none; a call-log helper with no reference counterpart.
+	out := make([]string, 0, len(update.Participants))
+	for _, participant := range update.Participants {
+		devices := make([]string, 0, len(participant.Devices))
+		for _, device := range participant.Devices {
+			pid := "-"
+			if device.HasPID {
+				pid = strconv.FormatUint(uint64(device.PID), 10)
+			}
+			devices = append(devices, strconv.Itoa(int(device.JID.Device))+":"+pid)
+		}
+		out = append(out, participant.JID.String()+" "+participant.State+" ["+strings.Join(devices, ",")+"]")
 	}
 	return out
 }

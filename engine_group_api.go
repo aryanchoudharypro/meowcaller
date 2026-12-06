@@ -112,6 +112,12 @@ func (e *engine) inviteParticipant(ctx context.Context, callID, target string) e
 	if err = e.transmitCallNode(ctx, node); err != nil {
 		return fmt.Errorf("meowcaller: add participant: %w", err)
 	}
+	e.c.log.Info().
+		Str("call_id", callID).
+		Stringer("target", targetLID).
+		Int("target_devices", len(targetDevices)).
+		Int("roster_size", len(participants)).
+		Msg("group invite offer sent")
 	return nil
 }
 
@@ -145,6 +151,12 @@ func (e *engine) ringParticipant(ctx context.Context, callID, target string) err
 	if err = e.transmitCallNode(ctx, node); err != nil {
 		return fmt.Errorf("meowcaller: ring participant: %w", err)
 	}
+	e.c.log.Info().
+		Str("call_id", callID).
+		Stringer("target", targetLID).
+		Int("target_devices", len(targetDevices)).
+		Int("roster_size", len(connected)).
+		Msg("group ring offer sent")
 	return nil
 }
 

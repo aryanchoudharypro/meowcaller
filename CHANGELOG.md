@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — group roster and invite logging — `implemented`
+
+- Each group update now logs its roster (participant, state, device:pid) when installed, and a group update dropped as stale logs its transaction-id against the one held. Adding or re-ringing someone logs the invite offer with the target and roster size. A report of someone added to a group call who never showed in the participant list could not be traced: nothing on the debug level said what rosters arrived or whether the invite left.
+
 ### engine — group relay latencies and missed epochs — `implemented`
 
 - On each group relay block (a new relay transaction, or someone newly connected) we now tell every connected participant our latency to each relay of the block, one `relaylatency` per relay with the server's `c2r_rtt` and the block's `transaction-id`, as WA's engine does (`send_or_enqueue_relay_latency`, `serialize_relay_latency`). Phones elect the group relay from everyone's reports (`set_remote_relay_latencies`, `find_best_relay`); with no report from us, the one phone left after someone hung up kept its old relay, which was not in the new block, and nothing reached either side.
