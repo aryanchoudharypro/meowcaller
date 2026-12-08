@@ -7,6 +7,13 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — call stanza handling checked against WA Web and its VoIP wasm — `implemented`
+
+- An `enc_rekey` is no longer acked. Like WA Web (`WAWebHandleVoipCall`), it is answered with `<receipt><enc_rekey call-id call-creator/></receipt>`, or with the `enc_rekey_retry` receipt when the key could not be decrypted and a retry is still allowed. Unit test passes; NOT VALIDATED live.
+- An offer the server held past WA's expiry (the `<call>` `e` attribute: 90 s, or 45 s for a group call, as in the wasm's `wa_call_is_offer_expired`) is not rung; it is handled like an offer replayed from the offline queue. Needs the whatsmeow fork's `BasicCallMeta.Queued`.
+- When a 1:1 call with our video upgrade still waiting for the peer becomes a group call, the wait is dropped and the group is asked for our video (state 3 to the call), as a group StartVideo does. Unit test passes; NOT VALIDATED live.
+- A group key epoch now also goes to a connected participant whose pid has not arrived yet (to each device listed for them), since WA's engine keys every connected participant at once (`make_and_send_rekey_msgs`) and never waits for pids. A participant with a pid still gets it only on that device. Unit test passes; NOT VALIDATED live.
+
 ### engine — group roster and invite logging — `implemented`
 
 - Each group update now logs its roster (participant, state, device:pid) when installed, and a group update dropped as stale logs its transaction-id against the one held. Adding or re-ringing someone logs the invite offer with the target and roster size. A report of someone added to a group call who never showed in the participant list could not be traced: nothing on the debug level said what rosters arrived or whether the invite left.

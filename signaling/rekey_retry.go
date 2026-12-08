@@ -89,3 +89,20 @@ func ParseEncRekeyRetryReceipt(node *waBinary.Node) (*EncRekeyRetry, error) {
 	}
 	return retry, nil
 }
+
+// BuildEncRekeyReceipt builds the receipt WA Web sends for an enc_rekey it
+// handled: <receipt to id><enc_rekey call-id call-creator/></receipt>. It
+// takes the place of an ack.
+func BuildEncRekeyReceipt(to types.JID, id, callID string, callCreator types.JID) (waBinary.Node, error) {
+	// Source of truth: WA Web WAWebHandleVoipCall (bundle 2.3000.1054751086) sendCallReceipt case TYPE.ENC_REKEY
+	if to.IsEmpty() || id == "" || callID == "" || callCreator.IsEmpty() {
+		return waBinary.Node{}, fmt.Errorf("signaling: build enc_rekey receipt: incomplete identity")
+	}
+	return waBinary.Node{
+		Tag:   "receipt",
+		Attrs: waBinary.Attrs{"to": to, "id": id},
+		Content: []waBinary.Node{{Tag: "enc_rekey", Attrs: waBinary.Attrs{
+			"call-id": callID, "call-creator": callCreator,
+		}}},
+	}, nil
+}

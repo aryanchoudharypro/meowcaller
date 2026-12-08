@@ -18,8 +18,9 @@ const encRekeyRetryMax = 5
 var errGroupRekeyDecrypt = fmt.Errorf("meowcaller: decrypt group rekey")
 
 // requestGroupEpochRetry asks the device whose enc_rekey we couldn't decrypt
-// to send it again, as WA Web does when a group call key fails to decrypt.
-func (e *engine) requestGroupEpochRetry(node *waBinary.Node, envelope *signaling.CallControlEnvelope) {
+// to send it again, as WA Web does when a group call key fails to decrypt. It
+// reports whether the retry receipt went out.
+func (e *engine) requestGroupEpochRetry(node *waBinary.Node, envelope *signaling.CallControlEnvelope) bool {
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/stanza/index.json#L4345-L4409
 	count := 1
 	if enc, ok := envelope.Action.GetOptionalChildByTag("enc"); ok {
@@ -28,7 +29,7 @@ func (e *engine) requestGroupEpochRetry(node *waBinary.Node, envelope *signaling
 	log := e.c.log.With().Str("call_id", envelope.CallID).Stringer("device_jid", envelope.From).Int("count", count).Logger()
 	if count > encRekeyRetryMax {
 		log.Warn().Msg("group rekey still undecryptable after the retry cap; not asking again")
-		return
+		return false
 	}
 	receipt, err := signaling.BuildEncRekeyRetryReceipt(signaling.EncRekeyRetry{
 		From:           envelope.From,
@@ -40,13 +41,14 @@ func (e *engine) requestGroupEpochRetry(node *waBinary.Node, envelope *signaling
 	})
 	if err != nil {
 		log.Warn().Err(err).Msg("build group rekey retry receipt failed")
-		return
+		return false
 	}
 	if err = e.transmitCallNode(context.Background(), receipt); err != nil {
 		log.Warn().Err(err).Msg("send group rekey retry receipt failed")
-		return
+		return false
 	}
 	log.Info().Msg("asked for the group rekey again")
+	return true
 }
 
 // onEncRekeyRetry answers a device that couldn't decrypt our enc_rekey: like

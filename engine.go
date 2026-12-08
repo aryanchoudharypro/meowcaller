@@ -835,8 +835,12 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 	// call window), it only logs a missed call. whatsmeow sends no preaccept
 	// for them either, so there is nothing here to answer. A group call may
 	// still be going on, though, so it can be joined.
-	if ev.Offline {
-		e.c.log.Info().Str("call_id", ev.CallID).Msg("ignoring offer replayed from the offline queue")
+	// An offer the server held past WA's expiry (90 s, 45 s for a group call)
+	// is not rung either; WA's engine logs it as missed.
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj wa_call_is_offer_expired (func 13722, message_utils.cc)
+	if ev.Offline || ev.OfferExpired(isGroup) {
+		e.c.log.Info().Str("call_id", ev.CallID).Bool("offline", ev.Offline).Dur("queued", ev.Queued).
+			Msg("ignoring offer replayed from the offline queue or held past its expiry")
 		if isGroup {
 			e.noteOfflineJoinable(ev, groupCallUpdateFromSignaling(*groupSnapshot))
 		}
@@ -1995,7 +1999,11 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 	case "group_call_reminder":
 		e.onGroupCallReminder(callNode, &kids[0])
 		return false
-	case "group_update", "enc_rekey", "waiting_room_update", "user_action", "screen_share":
+	case "enc_rekey":
+		// WA Web never acks an enc_rekey; onUnknownCallEvent answers it with a receipt.
+		e.onUnknownCallEvent(callNode)
+		return true
+	case "group_update", "waiting_room_update", "user_action", "screen_share":
 		// Source of truth: https://github.com/purpshell/meowcaller/blob/36d54857c74e45ccb08f6444a32d2afa13f20be9/datasheets/group-video-reactions.md#L31-L56
 		ack, ok := signaling.BuildCallControlAck(callNode, kids[0].Tag)
 		if !ok {

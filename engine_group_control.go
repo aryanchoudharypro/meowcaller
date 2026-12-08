@@ -75,16 +75,19 @@ func (e *engine) onUnknownCallEvent(node *waBinary.Node) {
 		e.c.log.Debug().
 			Str("call_id", envelope.CallID).
 			Msg("group rekey received")
-		if err = e.ingestGroupEpoch(context.Background(), envelope); err != nil {
+		// Source of truth: WA Web WAWebHandleVoipCall (bundle 2.3000.1054751086) handles an enc_rekey with NO_ACK: a retry receipt when the decrypt asks for a retry, else a plain enc_rekey receipt.
+		err = e.ingestGroupEpoch(context.Background(), envelope)
+		if err != nil {
 			e.c.log.Warn().Err(err).Str("call_id", envelope.CallID).Msg("group rekey ingest failed")
-			if errors.Is(err, errGroupRekeyDecrypt) {
-				e.requestGroupEpochRetry(node, envelope)
+			if errors.Is(err, errGroupRekeyDecrypt) && e.requestGroupEpochRetry(node, envelope) {
+				return
 			}
-			return
+		} else {
+			e.c.log.Debug().
+				Str("call_id", envelope.CallID).
+				Msg("group rekey installed")
 		}
-		e.c.log.Debug().
-			Str("call_id", envelope.CallID).
-			Msg("group rekey installed")
+		e.sendEncRekeyReceipt(node, envelope)
 	}
 }
 
@@ -278,12 +281,23 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 	if outcome == groupUpdateRelayOnly {
 		return e.commitGroupRelayLocked(m, stored, update), groupUpdateRelayOnly
 	}
+	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/8722ce7f86cbf38dfe0da68adb1a45be55260afd/src/handlers/call.rs#L1131-L1198
+	// A 1:1 video upgrade still waiting for the peer when the call becomes a
+	// group call can never be accepted; ask the group for our video instead,
+	// as a group StartVideo does.
+	var promotedVideo *videoSender
+	pendingVideo := !m.group && m.localVideo && m.videoGate
+	if pendingVideo {
+		m.videoGate = false
+		promotedVideo = m.videoTx
+	}
 	m.group = true
 	m.groupUpdate = &stored
 	if !update.CallCreator.IsEmpty() {
 		m.creator = update.CallCreator
 	}
 	m.from = types.NewJID(update.CallID, "call")
+	promotedTo, promotedCreator := m.from, m.creator
 	call := m.call
 	waitingRoomCancel := m.waitingRoomCancel
 	m.waitingRoomCancel = nil
@@ -304,6 +318,14 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 
 	if waitingRoomCancel != nil {
 		waitingRoomCancel()
+	}
+	if pendingVideo {
+		if promotedVideo != nil {
+			promotedVideo.enable(false)
+		}
+		if err := e.sendGroupVideoState(update.CallID, promotedTo, promotedCreator, signaling.VideoStateUpgradeRequestV2); err != nil {
+			e.c.log.Warn().Err(err).Str("call_id", update.CallID).Msg("asking the promoted group call for our video failed")
+		}
 	}
 	if call != nil {
 		if call.State() == CallPhaseWaitingRoom {
@@ -497,14 +519,21 @@ func (e *engine) distributeRequestedGroupEpoch(ctx context.Context, update group
 
 func groupRekeyRecipients(update groupCallUpdate, self types.JID) []types.JID {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/d9df3eb9d96ea5260ffcd4036b6669499a1c1bc2/datasheets/voip-group-key-epoch-fanout.md#L145-L162
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj make_and_send_rekey_msgs (func 12837) and make_and_send_rekey_msg (func 13620): every connected participant is keyed at once; nothing waits for its pid.
 	seen := make(map[types.JID]struct{})
 	var recipients []types.JID
 	for _, participant := range update.Participants {
 		if participant.State != "connected" {
 			continue
 		}
+		// The device with a pid is the one in the call. A connected participant
+		// whose pid has not arrived yet still gets the key, on each listed device.
+		anyPID := false
 		for _, device := range participant.Devices {
-			if !device.HasPID || device.JID.IsEmpty() || device.JID == self {
+			anyPID = anyPID || device.HasPID
+		}
+		for _, device := range participant.Devices {
+			if (anyPID && !device.HasPID) || device.JID.IsEmpty() || device.JID == self {
 				continue
 			}
 			if _, exists := seen[device.JID]; exists {
@@ -558,4 +587,19 @@ func groupRosterSummary(update groupCallUpdate) []string {
 		out = append(out, participant.JID.String()+" "+participant.State+" ["+strings.Join(devices, ",")+"]")
 	}
 	return out
+}
+
+// sendEncRekeyReceipt answers an enc_rekey with the receipt WA Web sends in
+// place of an ack.
+func (e *engine) sendEncRekeyReceipt(node *waBinary.Node, envelope *signaling.CallControlEnvelope) {
+	// Source of truth: WA Web WAWebHandleVoipCall (bundle 2.3000.1054751086) sendCallReceipt case TYPE.ENC_REKEY
+	receipt, err := signaling.BuildEncRekeyReceipt(
+		envelope.From, node.AttrGetter().OptionalString("id"), envelope.CallID, envelope.CallCreator)
+	if err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", envelope.CallID).Msg("build group rekey receipt failed")
+		return
+	}
+	if err = e.transmitCallNode(context.Background(), receipt); err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", envelope.CallID).Msg("send group rekey receipt failed")
+	}
 }

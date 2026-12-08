@@ -3,6 +3,7 @@ package meowcaller
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -508,5 +509,106 @@ func TestOneToOneScreenShareIsAnnouncedToThePeer(t *testing.T) {
 	share := sent[0].GetChildren()[0]
 	if share.Tag != "screen_share" || share.Attrs["screenshare_state"] != "1" || share.Attrs["version"] != "2" {
 		t.Fatalf("screen_share = %+v", share)
+	}
+}
+
+func TestEncRekeyIsAnsweredWithAReceiptNotAnAck(t *testing.T) {
+	eng, _, creator := testGroupEngine("GROUP")
+	from := types.NewADJID("200", 0, 3)
+	from.Server = types.HiddenUserServer
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+	node := waBinary.Node{
+		Tag:   "call",
+		Attrs: waBinary.Attrs{"from": from, "id": "REKEY", "t": "1"},
+		Content: []waBinary.Node{{
+			Tag: "enc_rekey",
+			Attrs: waBinary.Attrs{
+				"call-id": "GROUP", "call-creator": creator, "transaction-id": "4",
+			},
+			Content: []waBinary.Node{
+				{Tag: "encopt", Attrs: waBinary.Attrs{"keygen": "1"}},
+				{Tag: "enc", Attrs: waBinary.Attrs{"type": "msg", "v": "2"}, Content: []byte{1}},
+			},
+		}},
+	}
+	if !eng.onCallRaw(&node) {
+		t.Fatal("enc_rekey was passed to upstream, which would ack it")
+	}
+	if len(sent) != 1 {
+		t.Fatalf("sent %d stanzas, want one receipt: %#v", len(sent), sent)
+	}
+	receipt := sent[0]
+	attrs := receipt.AttrGetter()
+	if receipt.Tag != "receipt" || attrs.JID("to") != from || attrs.String("id") != "REKEY" ||
+		attrs.OptionalString("type") != "" {
+		t.Fatalf("receipt = %#v", receipt)
+	}
+	children := receipt.GetChildren()
+	if len(children) != 1 || children[0].Tag != "enc_rekey" {
+		t.Fatalf("receipt children = %#v", children)
+	}
+	childAttrs := children[0].AttrGetter()
+	if childAttrs.String("call-id") != "GROUP" || childAttrs.JID("call-creator") != creator {
+		t.Fatalf("receipt enc_rekey = %#v", children[0])
+	}
+}
+
+func TestPendingOneToOneVideoGoesToTheGroupOnPromotion(t *testing.T) {
+	eng, _ := testEngineWithOutgoingCallToDevices(nil)
+	m := eng.calls["CID"]
+	m.localVideo, m.videoGate = true, true
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+	_, outcome := eng.applyGroupUpdate(groupCallUpdate{
+		CallID: "CID", CallCreator: creatorJID(), TransactionID: 1, Media: "video",
+	})
+	if outcome != groupUpdateApplied {
+		t.Fatalf("outcome = %v", outcome)
+	}
+	if m.videoGate {
+		t.Fatal("video still waits for a 1:1 accept after the call became a group call")
+	}
+	var video *waBinary.Node
+	for i := range sent {
+		if children := sent[i].GetChildren(); len(children) == 1 && children[0].Tag == "video" {
+			video = &sent[i]
+		}
+	}
+	if video == nil {
+		t.Fatalf("no group video request sent: %#v", sent)
+	}
+	if to := video.AttrGetter().JID("to"); to != types.NewJID("CID", "call") {
+		t.Fatalf("video request went to %s, want the call", to)
+	}
+	if state := video.GetChildren()[0].AttrGetter().String("state"); state != strconv.Itoa(signaling.VideoStateUpgradeRequest) {
+		t.Fatalf("video state = %s, want the group upgrade request", state)
+	}
+}
+
+func TestGroupRekeyKeysConnectedParticipantsBeforeTheirPID(t *testing.T) {
+	self := types.NewADJID("1", 0, 2)
+	inCall := types.NewADJID("2", 0, 5)
+	otherDevice := types.NewADJID("2", 0, 0)
+	noPIDYet := types.NewADJID("3", 0, 0)
+	update := groupCallUpdate{Participants: []groupCallParticipant{
+		{JID: self.ToNonAD(), State: "connected", Devices: []groupCallDevice{{JID: self, HasPID: true}}},
+		{JID: inCall.ToNonAD(), State: "connected", Devices: []groupCallDevice{
+			{JID: inCall, PID: 2, HasPID: true}, {JID: otherDevice},
+		}},
+		{JID: noPIDYet.ToNonAD(), State: "connected", Devices: []groupCallDevice{{JID: noPIDYet}}},
+		{JID: types.NewJID("4", types.HiddenUserServer), State: "invited", Devices: []groupCallDevice{
+			{JID: types.NewADJID("4", 0, 0)},
+		}},
+	}}
+	got := groupRekeyRecipients(update, self)
+	if len(got) != 2 || got[0] != inCall || got[1] != noPIDYet {
+		t.Fatalf("recipients = %v, want [%s %s]", got, inCall, noPIDYet)
 	}
 }
