@@ -92,7 +92,9 @@ type engineCall struct {
 	// ringTimer ends the call if nobody answers in time: the caller timeout for
 	// a call we placed (offerSentAt is when it started), the callee ringing
 	// timeout for one we received.
-	ringTimer           *time.Timer
+	ringTimer *time.Timer
+	// lonelyTimer ends a group call we have been alone in for groupLonelyTimeout.
+	lonelyTimer         *time.Timer
 	offerSentAt         time.Time
 	sentCallerTransport bool // our <transport> answering the callee's accept went out
 
@@ -1193,6 +1195,11 @@ func (e *engine) reject(c *Call, reason string) error {
 
 // hangup ends a call (either direction) and tears down its media.
 func (e *engine) hangup(c *Call) error {
+	return e.hangupWithReason(c, "hangup")
+}
+
+// hangupWithReason leaves the call like hangup, reporting reason to OnEnd.
+func (e *engine) hangupWithReason(c *Call, reason string) error {
 	m := e.lookup(c.id)
 	to, creator := c.peer, c.peer
 	if m != nil {
@@ -1210,7 +1217,7 @@ func (e *engine) hangup(c *Call) error {
 		// A waiting user is not a member yet; WA's engine leaves with waiting_room_leave.
 		term = signaling.BuildWaitingRoomLeave(c.id, m.creator, e.nextCallNodeID())
 	}
-	e.finishCall(c.id, "hangup")
+	e.finishCall(c.id, reason)
 	if err := e.transmitCallNode(context.Background(), term); err != nil {
 		return fmt.Errorf("send terminate: %w", err)
 	}
@@ -2028,6 +2035,20 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 			}
 			e.terminateJoinable[callID] = terminateIsJoinable(&kids[0])
 			e.mu.Unlock()
+			why := e.groupTerminateIgnored(callNode, &kids[0])
+			if why == "" {
+				why = e.oneToOneTerminateIgnored(callNode, &kids[0])
+			}
+			if why != "" {
+				e.c.log.Info().Str("call_id", callID).Str("from", callNode.AttrGetter().OptionalString("from")).
+					Str("why", why).Msg("ignoring terminate that does not end our call")
+				if ack, ok := signaling.BuildCallControlAck(callNode, "terminate"); ok {
+					if err := e.transmitCallNode(context.Background(), ack); err != nil {
+						e.c.log.Warn().Err(err).Str("call_id", callID).Msg("send terminate ack failed")
+					}
+				}
+				return true
+			}
 		}
 		return false
 	case "mute_v2":
@@ -2240,6 +2261,10 @@ func (e *engine) finishCall(callID, reason string) {
 		m.heartbeatCancel = nil
 		if m.ringTimer != nil {
 			m.ringTimer.Stop()
+		}
+		if m.lonelyTimer != nil {
+			m.lonelyTimer.Stop()
+			m.lonelyTimer = nil
 		}
 		clear(m.groupRawEpoch)
 		m.groupRawEpoch = nil

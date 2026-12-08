@@ -612,3 +612,32 @@ func TestGroupRekeyKeysConnectedParticipantsBeforeTheirPID(t *testing.T) {
 		t.Fatalf("recipients = %v, want [%s %s]", got, inCall, noPIDYet)
 	}
 }
+
+func TestLonelyTimerRunsOnlyWhileWeAreAloneInTheGroupCall(t *testing.T) {
+	eng, _, creator := testGroupEngine("GROUP")
+	self := types.NewADJID("300", 0, 48)
+	other := types.NewADJID("400", 0, 3)
+	m := eng.calls["GROUP"]
+	m.selfLID = self.String()
+	roster := func(otherState string) *groupCallUpdate {
+		return &groupCallUpdate{CallID: "GROUP", CallCreator: creator, Participants: []groupCallParticipant{
+			{JID: self.ToNonAD(), State: "connected", Devices: []groupCallDevice{{JID: self, HasPID: true}}},
+			{JID: other.ToNonAD(), State: otherState, Devices: []groupCallDevice{{JID: other, HasPID: true}}},
+		}}
+	}
+	m.groupUpdate = roster("connected")
+	eng.updateGroupLonelyTimer("GROUP")
+	if m.lonelyTimer != nil {
+		t.Fatal("lonely timer started with someone else connected")
+	}
+	m.groupUpdate = roster("left")
+	eng.updateGroupLonelyTimer("GROUP")
+	if m.lonelyTimer == nil {
+		t.Fatal("lonely timer not started once we were alone")
+	}
+	m.groupUpdate = roster("connected")
+	eng.updateGroupLonelyTimer("GROUP")
+	if m.lonelyTimer != nil {
+		t.Fatal("lonely timer kept running after someone came back")
+	}
+}

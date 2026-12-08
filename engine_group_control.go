@@ -340,6 +340,7 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 	}
 	e.maybeStartMedia(update.CallID)
 	e.retryGroupAccept(update.CallID, stored)
+	e.updateGroupLonelyTimer(update.CallID)
 	return cloneGroupCallUpdate(stored), groupUpdateApplied
 }
 

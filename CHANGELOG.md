@@ -7,6 +7,12 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — terminates and lonely group calls like WA's call engine — `implemented`
+
+- In a group call we are in, a terminate no longer ends the call when WA's engine would drop it: a transaction-id older than the roster (`Ignoring out-of-order terminate for group call`), a one-to-one terminate with no transaction-id from someone other than the call (`Ignoring one-to-one terminate in group call`), or a joinable terminate while we are connected (`handle_terminate: ignoring joinable terminate`), unless it says another of our devices took the call. It is acked with `type="terminate"` and the call goes on. Unit test passes; NOT VALIDATED live.
+- In an answered 1:1 call, a terminate from a device of the peer other than the one in the call is ignored (`ignore message from non active device of peer`), only when both are device addresses of the same account. Unit test passes; NOT VALIDATED live.
+- A group call we are connected in with nobody else connected for 5 minutes is left (OnEnd reason `lonely_timeout`), as WA's connected lonely state timer (defaults 30 s + 270 s) and WA Web's `handleLonelyStateTimeout` do. Unit test passes; NOT VALIDATED live.
+
 ### engine — call stanza handling checked against WA Web and its VoIP wasm — `implemented`
 
 - An `enc_rekey` is no longer acked. Like WA Web (`WAWebHandleVoipCall`), it is answered with `<receipt><enc_rekey call-id call-creator/></receipt>`, or with the `enc_rekey_retry` receipt when the key could not be decrypted and a retry is still allowed. Unit test passes; NOT VALIDATED live.

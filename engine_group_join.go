@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/purpshell/meowcaller/signaling"
@@ -318,4 +320,84 @@ func connectedOthers(update groupCallUpdate, selfLID string) int {
 func terminateIsJoinable(action *waBinary.Node) bool {
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
 	return action.AttrGetter().OptionalString("joinable") == "1"
+}
+
+// groupTerminateIgnored reports why a terminate must not end the group call we
+// are in, or "" when it ends it. WA's engine drops a terminate whose
+// transaction-id is older than the roster, a one-to-one terminate (no
+// transaction-id, not from the call) once the call is a group call, and a
+// joinable terminate while we are in the call, unless it says another of our
+// devices took the call.
+func (e *engine) groupTerminateIgnored(callNode, action *waBinary.Node) string {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj preprocess_incoming_message (func 13712: "Ignoring out-of-order terminate for group call", "Ignoring one-to-one terminate in group call") and handle_terminate (func 13707: "ignoring joinable terminate in %s state")
+	ag := action.AttrGetter()
+	callID := ag.OptionalString("call-id")
+	e.mu.Lock()
+	m := e.calls[callID]
+	var rosterTxID uint32
+	inCall := false
+	if m != nil && m.group {
+		if m.groupUpdate != nil {
+			rosterTxID = m.groupUpdate.TransactionID
+		}
+		if m.call != nil {
+			phase := m.call.State()
+			inCall = phase == CallPhaseActive || phase == CallPhaseConnecting
+		}
+	}
+	group := m != nil && m.group
+	e.mu.Unlock()
+	if !group || !inCall {
+		return ""
+	}
+	switch ag.OptionalString("reason") {
+	case "accepted_elsewhere", "rejected_elsewhere", "device_switch":
+		return ""
+	}
+	if txID := ag.OptionalString("transaction-id"); txID != "" {
+		if tx, err := strconv.ParseUint(txID, 10, 32); err == nil && uint32(tx) < rosterTxID {
+			return "out_of_order"
+		}
+	} else if from := callNode.AttrGetter().OptionalJIDOrEmpty("from"); from.Server != "call" {
+		return "one_to_one_terminate"
+	}
+	if terminateIsJoinable(action) {
+		return "joinable_while_in_call"
+	}
+	return ""
+}
+
+// oneToOneTerminateIgnored reports why a terminate must not end the answered
+// 1:1 call we are in: WA's engine ignores any message from a device of the
+// peer other than the one in the call. It only says so when both are device
+// addresses of the same account, so an address in another form never keeps a
+// call from ending.
+func (e *engine) oneToOneTerminateIgnored(callNode, action *waBinary.Node) string {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj validate_incoming_message_for_current_call (func 13712: "ignore message from non active device of peer")
+	callID := action.AttrGetter().OptionalString("call-id")
+	switch action.AttrGetter().OptionalString("reason") {
+	case "accepted_elsewhere", "rejected_elsewhere", "device_switch":
+		return ""
+	}
+	from := callNode.AttrGetter().OptionalJIDOrEmpty("from")
+	e.mu.Lock()
+	m := e.calls[callID]
+	var active string
+	answered := false
+	if m != nil && !m.group && m.call != nil && m.call.State() == CallPhaseActive {
+		active = m.peerLID
+		answered = m.direction == CallDirectionIncoming || m.call.isPeerAccepted()
+	}
+	e.mu.Unlock()
+	if !answered || active == "" || from.IsEmpty() {
+		return ""
+	}
+	if !strings.Contains(active, ":") {
+		return ""
+	}
+	peer, err := types.ParseJID(active)
+	if err != nil || peer.User != from.User || peer.Server != from.Server || peer.Device == from.Device {
+		return ""
+	}
+	return "other_peer_device"
 }

@@ -148,3 +148,73 @@ func TestOfflineGroupOfferWithNobodyInItIsNotJoinable(t *testing.T) {
 		t.Fatal("empty offline call became joinable")
 	}
 }
+
+func TestGroupTerminatesThatDoNotEndOurCall(t *testing.T) {
+	callJID := types.NewJID("GROUP", "call")
+	peer := types.NewADJID("200", 0, 0)
+	peer.Server = types.HiddenUserServer
+	cases := []struct {
+		name  string
+		from  types.JID
+		attrs waBinary.Attrs
+		want  string
+	}{
+		{"peer's one-to-one terminate", peer, waBinary.Attrs{}, "one_to_one_terminate"},
+		{"older transaction", callJID, waBinary.Attrs{"transaction-id": "4", "reason": "group_call_ended"}, "out_of_order"},
+		{"call ended", callJID, waBinary.Attrs{"transaction-id": "6", "reason": "group_call_ended"}, ""},
+		{"joinable", callJID, waBinary.Attrs{"transaction-id": "6", "joinable": "1"}, "joinable_while_in_call"},
+		{"taken by our other device", callJID, waBinary.Attrs{"transaction-id": "6", "joinable": "1", "reason": "accepted_elsewhere"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, call, creator := testGroupEngine("GROUP")
+			eng.calls["GROUP"].groupUpdate = &groupCallUpdate{CallID: "GROUP", CallCreator: creator, TransactionID: 5}
+			call.setPhase(CallPhaseActive)
+			attrs := waBinary.Attrs{"call-id": "GROUP", "call-creator": creator}
+			for k, v := range tc.attrs {
+				attrs[k] = v
+			}
+			action := waBinary.Node{Tag: "terminate", Attrs: attrs}
+			node := waBinary.Node{Tag: "call", Attrs: waBinary.Attrs{"from": tc.from, "id": "T"}, Content: []waBinary.Node{action}}
+			if got := eng.groupTerminateIgnored(&node, &action); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	eng, call, creator := testGroupEngine("GROUP")
+	call.setPhase(CallPhaseRinging)
+	action := waBinary.Node{Tag: "terminate", Attrs: waBinary.Attrs{"call-id": "GROUP", "call-creator": creator, "joinable": "1"}}
+	node := waBinary.Node{Tag: "call", Attrs: waBinary.Attrs{"from": peer, "id": "T"}, Content: []waBinary.Node{action}}
+	if got := eng.groupTerminateIgnored(&node, &action); got != "" {
+		t.Fatalf("a ringing group call ignored a terminate: %q", got)
+	}
+}
+
+func TestOneToOneTerminateFromThePeersOtherDeviceIsIgnored(t *testing.T) {
+	eng, call := testEngineWithOutgoingCallToDevices(nil)
+	m := eng.calls["CID"]
+	answering := peerJID()
+	answering.Device = 21
+	m.peerLID = answering.String()
+	call.markPeerAccepted()
+	call.setPhase(CallPhaseActive)
+	terminate := func(from types.JID, reason string) string {
+		action := waBinary.Node{Tag: "terminate", Attrs: waBinary.Attrs{"call-id": "CID", "call-creator": creatorJID()}}
+		if reason != "" {
+			action.Attrs["reason"] = reason
+		}
+		node := waBinary.Node{Tag: "call", Attrs: waBinary.Attrs{"from": from, "id": "T"}, Content: []waBinary.Node{action}}
+		return eng.oneToOneTerminateIgnored(&node, &action)
+	}
+	phone := peerJID()
+	phone.Device = 0
+	if got := terminate(phone, ""); got != "other_peer_device" {
+		t.Fatalf("terminate from the peer's phone: %q", got)
+	}
+	if got := terminate(answering, ""); got != "" {
+		t.Fatalf("terminate from the answering device ignored: %q", got)
+	}
+	if got := terminate(phone, "accepted_elsewhere"); got != "" {
+		t.Fatalf("accepted_elsewhere ignored: %q", got)
+	}
+}
