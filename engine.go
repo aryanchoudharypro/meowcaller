@@ -54,6 +54,7 @@ type engine struct {
 	joinable   map[string]JoinableCall
 	onJoinable func([]JoinableCall)
 	onReminder func(CallReminder)
+	onWave     func(VoiceChatWave)
 	// ringingOffline holds joinable calls that come from an offline offer
 	// and haven't had the terminate that ends their ringing yet.
 	ringingOffline map[string]bool
@@ -150,11 +151,15 @@ type engineCall struct {
 	// after the relay, so media connects first and stays gated until it does.
 	link                 bool
 	linkEpochFallbackSet bool
-	groupUpdate          *groupCallUpdate
-	groupReceivers       *participantReceiveRegistry
-	groupRawEpoch        []byte
-	groupEpochTxID       uint32
-	hasGroupEpoch        bool
+	// voiceChat marks a group voice chat: started by a member hash and
+	// announced without ringing.
+	voiceChat      bool
+	phash          string
+	groupUpdate    *groupCallUpdate
+	groupReceivers *participantReceiveRegistry
+	groupRawEpoch  []byte
+	groupEpochTxID uint32
+	hasGroupEpoch  bool
 	// earlyEpoch holds an enc_rekey that came while the call was still 1:1
 	// for us, until the group update that makes it a group call.
 	earlyEpoch     []byte
@@ -853,17 +858,21 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 		e.c.log.Info().Str("call_id", ev.CallID).Bool("offline", ev.Offline).Dur("queued", ev.Queued).
 			Msg("ignoring offer replayed from the offline queue or held past its expiry")
 		if isGroup {
-			e.noteOfflineJoinable(ev, groupCallUpdateFromSignaling(*groupSnapshot))
+			e.noteOfflineJoinable(ev, groupCallUpdateFromSignaling(*groupSnapshot), offerIsVoiceChat(ev.Data))
 		}
 		return
 	}
-	// A lightweight offer carrying <silence> (e.g. reason vc_wave_all) is a
-	// silent notice that a group call started. WA's engine turns it into a
-	// missed-call event and never preaccepts it; the server answers a
-	// preaccept with error 403 and a terminate. The call can still be joined.
-	if isGroup && isSilentLightweightOffer(ev.Data) {
-		e.c.log.Info().Str("call_id", ev.CallID).Msg("silent lightweight group offer; recording it as joinable")
-		e.noteOfflineJoinable(ev, groupCallUpdateFromSignaling(*groupSnapshot))
+	// A silent offer (<silence reason=...>) never rings: vc_init says a voice
+	// chat started, vc_wave/vc_wave_all and wave say someone wants us to join.
+	// WA's engine turns it into a missed-call or wave event and never
+	// preaccepts it; the server answers a preaccept with error 403 and a
+	// terminate. The call can still be joined.
+	if isGroup && isSilentOffer(ev.Data) {
+		voiceChat := offerIsVoiceChat(ev.Data)
+		e.c.log.Info().Str("call_id", ev.CallID).Bool("voice_chat", voiceChat).
+			Msg("silent group offer; recording it as joinable")
+		e.noteOfflineJoinable(ev, groupCallUpdateFromSignaling(*groupSnapshot), voiceChat)
+		e.notifyWave(ev)
 		return
 	}
 	if isGroup {
@@ -955,11 +964,18 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 	}
 }
 
-// isSilentLightweightOffer reports whether an offer is lightweight="1" with a
-// <silence> child.
-func isSilentLightweightOffer(offer *waBinary.Node) bool {
+// isSilentOffer reports whether an offer is lightweight="1" with a <silence>
+// child, or carries a voice chat silence reason.
+func isSilentOffer(offer *waBinary.Node) bool {
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
-	if offer == nil || offer.AttrGetter().OptionalString("lightweight") != "1" {
+	if offer == nil {
+		return false
+	}
+	reason, _ := signaling.OfferSilence(offer)
+	if signaling.IsVoiceChatSilence(reason) || reason == signaling.SilenceWave {
+		return true
+	}
+	if offer.AttrGetter().OptionalString("lightweight") != "1" {
 		return false
 	}
 	_, ok := offer.GetOptionalChildByTag("silence")
