@@ -7,6 +7,15 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine, signaling — group voice chats — `implemented`
+
+- `StartVoiceChat(group)` starts a WhatsApp voice chat: a group-bound offer to the call whose `<group_info>` carries the member phash and only us (wasm `serialize_offer`, `is_group_phash_based_call`); the server tells members with silent `vc_init` offers. The phash is WA Web's `phashV1` (SHA-1 of the sorted LID user JIDs, ours included, first 6 bytes base64, `1:` prefix); it reproduced the phash of a real `vc_wave_all` offer from its group's member list.
+- Silent offers (`vc_init`, `vc_wave`, `vc_wave_all`, `wave`) never ring and are listed as joinable with `JoinableCall.VoiceChat` and `Phash`, even without a joinable flag, while someone is in them. Waves are reported through `OnVoiceChatWave` (sender, group, reason, first wave), as WA's `VoiceChatWaveReceived` event.
+- Joining a voice chat is the existing late accept; its media connects before the key epoch like a call-link call, and the starter hands out an epoch if no joiner's arrives.
+- `WaveVoiceChat(call)` sends a lightweight `vc_wave_all` offer (assumed to go to the call and fan out by phash).
+- A voice chat with only us in it ends itself after `VoiceChatLonelyTimeout` (60 min, assumed) with a `timeout` terminate and OnEnd reason `lonely_timeout`, as WA's lonely-state timer does.
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine — group roster and invite logging — `implemented`
 
 - Each group update now logs its roster (participant, state, device:pid) when installed, and a group update dropped as stale logs its transaction-id against the one held. Adding or re-ringing someone logs the invite offer with the target and roster size. A report of someone added to a group call who never showed in the participant list could not be traced: nothing on the debug level said what rosters arrived or whether the invite left.

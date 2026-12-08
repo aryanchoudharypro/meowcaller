@@ -34,6 +34,10 @@ type JoinableCall struct {
 	Connected int
 	// Seen is when the call was last reported as going on.
 	Seen time.Time
+	// VoiceChat marks a group voice chat rather than a group call.
+	VoiceChat bool
+	// Phash is the voice chat's member hash; empty for a group call.
+	Phash string
 }
 
 // JoinableCalls lists the group calls this account can join right now.
@@ -91,6 +95,8 @@ func (e *engine) joinOngoingCall(ctx context.Context, callID string, video bool)
 	m.direction = CallDirectionIncoming
 	m.setLocalVideo(video)
 	m.remoteVideo = joinable.Video
+	m.voiceChat = joinable.VoiceChat
+	m.phash = joinable.Phash
 	delete(e.joinable, callID)
 	delete(e.ringingOffline, callID)
 	notify, list := e.onJoinable, e.joinableListLocked(time.Now())
@@ -137,7 +143,7 @@ const CallEndJoinFailed = "join_failed"
 // while others stayed. Caller holds e.mu.
 func (e *engine) noteJoinableLocked(callID string, m *engineCall, phase CallPhase, reason string, now time.Time) bool {
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
-	if m == nil || !m.group || m.link || m.groupUpdate == nil || !m.groupUpdate.Joinable || m.creator.IsEmpty() {
+	if m == nil || !m.group || m.link || m.groupUpdate == nil || !(m.groupUpdate.Joinable || m.voiceChat) || m.creator.IsEmpty() {
 		return false
 	}
 	switch reason {
@@ -156,6 +162,7 @@ func (e *engine) noteJoinableLocked(callID string, m *engineCall, phase CallPhas
 	e.joinable[callID] = JoinableCall{
 		CallID: callID, Creator: m.creator, GroupJID: m.groupUpdate.GroupJID,
 		Video: m.groupUpdate.Media == "video" || m.remoteVideo, Connected: connected, Seen: now,
+		VoiceChat: m.voiceChat, Phash: m.phash,
 	}
 	return true
 }
@@ -164,14 +171,16 @@ func (e *engine) noteJoinableLocked(callID string, m *engineCall, phase CallPhas
 // as joinable, if its roster says it's open to latecomers and someone is in
 // it. A terminate or roster further on in the offline backlog drops it again
 // once the call has ended.
-func (e *engine) noteOfflineJoinable(ev *events.CallOffer, update groupCallUpdate) {
+func (e *engine) noteOfflineJoinable(ev *events.CallOffer, update groupCallUpdate, voiceChat bool) {
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
 	creator := ev.CallCreator
 	if creator.IsEmpty() {
 		creator = update.CallCreator
 	}
 	connected := connectedOthers(update, e.c.wa.Store.GetLID().String())
-	if !update.Joinable || connected == 0 || creator.IsEmpty() {
+	// A voice chat notice carries no joinable flag: anyone in the group may
+	// join while someone is in it.
+	if !(update.Joinable || voiceChat) || connected == 0 || creator.IsEmpty() {
 		e.c.log.Debug().Str("call_id", ev.CallID).Bool("joinable", update.Joinable).Int("connected", connected).
 			Msg("offline group offer not joinable")
 		return
@@ -200,6 +209,12 @@ func (e *engine) noteOfflineJoinable(ev *events.CallOffer, update groupCallUpdat
 	e.joinable[ev.CallID] = JoinableCall{
 		CallID: ev.CallID, Creator: creator, GroupJID: groupJID,
 		Video: update.Media == "video" || ev.Video, Connected: connected, Seen: seen,
+		VoiceChat: voiceChat,
+	}
+	if voiceChat {
+		joinableCall := e.joinable[ev.CallID]
+		joinableCall.Phash = signaling.OfferPhash(ev.Data)
+		e.joinable[ev.CallID] = joinableCall
 	}
 	notify, list := e.onJoinable, e.joinableListLocked(now)
 	e.mu.Unlock()

@@ -63,7 +63,7 @@ func (e *engine) maybeStartMedia(callID string) {
 		e.mu.Unlock()
 		return
 	}
-	keyPending := m.group && m.link && !m.hasGroupEpoch
+	keyPending := m.group && (m.link || m.voiceChat) && !m.hasGroupEpoch
 	if m.group && (!keyPending && (!m.hasGroupEpoch || len(m.groupRawEpoch) != 32) ||
 		m.groupUpdate == nil || m.groupUpdate.Relay == nil) {
 		e.c.log.Debug().

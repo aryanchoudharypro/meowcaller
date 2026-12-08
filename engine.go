@@ -54,6 +54,7 @@ type engine struct {
 	joinable   map[string]JoinableCall
 	onJoinable func([]JoinableCall)
 	onReminder func(CallReminder)
+	onWave     func(VoiceChatWave)
 	// ringingOffline holds joinable calls that come from an offline offer
 	// and haven't had the terminate that ends their ringing yet.
 	ringingOffline map[string]bool
@@ -136,12 +137,17 @@ type engineCall struct {
 	// after the relay, so media connects first and stays gated until it does.
 	link                 bool
 	linkEpochFallbackSet bool
-	groupUpdate          *groupCallUpdate
-	groupReceivers       *participantReceiveRegistry
-	groupRawEpoch        []byte
-	groupEpochTxID       uint32
-	hasGroupEpoch        bool
-	started              bool
+	// voiceChat marks a group voice chat: started by a member hash, announced
+	// without ringing, and ended by a lonely-state timer when only we are left.
+	voiceChat      bool
+	phash          string
+	lonelyTimer    *time.Timer
+	groupUpdate    *groupCallUpdate
+	groupReceivers *participantReceiveRegistry
+	groupRawEpoch  []byte
+	groupEpochTxID uint32
+	hasGroupEpoch  bool
+	started        bool
 	// p2pSettings are this call's server P2P gates and p2pConn its direct
 	// path attempt, if one runs.
 	p2pSettings       p2p.VoipSettings
@@ -838,17 +844,21 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 	if ev.Offline {
 		e.c.log.Info().Str("call_id", ev.CallID).Msg("ignoring offer replayed from the offline queue")
 		if isGroup {
-			e.noteOfflineJoinable(ev, groupCallUpdateFromSignaling(*groupSnapshot))
+			e.noteOfflineJoinable(ev, groupCallUpdateFromSignaling(*groupSnapshot), offerIsVoiceChat(ev.Data))
 		}
 		return
 	}
-	// A lightweight offer carrying <silence> (e.g. reason vc_wave_all) is a
-	// silent notice that a group call started. WA's engine turns it into a
-	// missed-call event and never preaccepts it; the server answers a
-	// preaccept with error 403 and a terminate. The call can still be joined.
-	if isGroup && isSilentLightweightOffer(ev.Data) {
-		e.c.log.Info().Str("call_id", ev.CallID).Msg("silent lightweight group offer; recording it as joinable")
-		e.noteOfflineJoinable(ev, groupCallUpdateFromSignaling(*groupSnapshot))
+	// A silent offer (<silence reason=...>) never rings: vc_init says a voice
+	// chat started, vc_wave/vc_wave_all and wave say someone wants us to join.
+	// WA's engine turns it into a missed-call or wave event and never
+	// preaccepts it; the server answers a preaccept with error 403 and a
+	// terminate. The call can still be joined.
+	if isGroup && isSilentOffer(ev.Data) {
+		voiceChat := offerIsVoiceChat(ev.Data)
+		e.c.log.Info().Str("call_id", ev.CallID).Bool("voice_chat", voiceChat).
+			Msg("silent group offer; recording it as joinable")
+		e.noteOfflineJoinable(ev, groupCallUpdateFromSignaling(*groupSnapshot), voiceChat)
+		e.notifyWave(ev)
 		return
 	}
 	if isGroup {
@@ -940,11 +950,18 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 	}
 }
 
-// isSilentLightweightOffer reports whether an offer is lightweight="1" with a
-// <silence> child.
-func isSilentLightweightOffer(offer *waBinary.Node) bool {
+// isSilentOffer reports whether an offer is lightweight="1" with a <silence>
+// child, or carries a voice chat silence reason.
+func isSilentOffer(offer *waBinary.Node) bool {
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
-	if offer == nil || offer.AttrGetter().OptionalString("lightweight") != "1" {
+	if offer == nil {
+		return false
+	}
+	reason, _ := signaling.OfferSilence(offer)
+	if signaling.IsVoiceChatSilence(reason) || reason == signaling.SilenceWave {
+		return true
+	}
+	if offer.AttrGetter().OptionalString("lightweight") != "1" {
 		return false
 	}
 	_, ok := offer.GetOptionalChildByTag("silence")
@@ -2232,6 +2249,10 @@ func (e *engine) finishCall(callID, reason string) {
 		m.heartbeatCancel = nil
 		if m.ringTimer != nil {
 			m.ringTimer.Stop()
+		}
+		if m.lonelyTimer != nil {
+			m.lonelyTimer.Stop()
+			m.lonelyTimer = nil
 		}
 		clear(m.groupRawEpoch)
 		m.groupRawEpoch = nil

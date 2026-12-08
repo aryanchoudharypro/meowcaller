@@ -123,7 +123,7 @@ func TestOfflineGroupOfferIsJoinableUntilTheCallEnds(t *testing.T) {
 		CallID: "GCALL", CallCreator: creatorJID(), Joinable: true, Media: "video",
 		GroupJID:     types.NewJID("120363000000000001", types.GroupServer),
 		Participants: []groupCallParticipant{{JID: creatorJID(), State: "connected"}},
-	})
+	}, false)
 	got := eng.c.JoinableCalls()
 	if rang || len(got) != 1 || !got[0].Video || got[0].Connected != 1 || got[0].GroupJID.IsEmpty() {
 		t.Fatalf("joinable after offline offer = %+v (rang %t)", got, rang)
@@ -143,7 +143,7 @@ func TestOfflineGroupOfferIsJoinableUntilTheCallEnds(t *testing.T) {
 func TestOfflineGroupOfferWithNobodyInItIsNotJoinable(t *testing.T) {
 	eng, _ := testEngineWithIncomingCall("OTHER")
 	ev := &events.CallOffer{BasicCallMeta: types.BasicCallMeta{CallID: "GCALL", CallCreator: creatorJID(), Offline: true}}
-	eng.noteOfflineJoinable(ev, groupCallUpdate{CallID: "GCALL", Joinable: true})
+	eng.noteOfflineJoinable(ev, groupCallUpdate{CallID: "GCALL", Joinable: true}, false)
 	if len(eng.c.JoinableCalls()) != 0 {
 		t.Fatal("empty offline call became joinable")
 	}
