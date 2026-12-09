@@ -86,8 +86,16 @@ type engineCall struct {
 	// ring UI doesn't linger — mirroring what a real WhatsApp client's caller side does; a
 	// caller that skips this leaves every other device the callee owns ringing until it
 	// separately times out or is dismissed by hand.
-	offeredDevices       []types.JID
-	peerBareJID          types.JID
+	offeredDevices []types.JID
+	peerBareJID    types.JID
+	// offerRates are the audio rates our offer listed, and offerRetries the
+	// last enc retry count each callee device asked for, so an offer it
+	// could not decrypt is rebuilt for it alone.
+	offerRates   []string
+	offerRetries map[types.JID]int
+	// retryOfferIDs are the stanza ids of offers sent again to one device;
+	// the server refusing one says nothing about the call.
+	retryOfferIDs        map[string]bool
 	notifiedOtherDevices bool
 	// ringTimer ends the call if nobody answers in time: the caller timeout for
 	// a call we placed (offerSentAt is when it started), the callee ringing
@@ -700,6 +708,7 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 	m.from = peerLID
 	m.direction = CallDirectionOutgoing
 	m.offeredDevices = append([]types.JID(nil), devices...)
+	m.offerRates = offerRates
 	m.peerBareJID = peerLID
 	m.ownAudioBits = signaling.AudioRateBits(offerRates)
 	m.setLocalVideo(opts.Video)
@@ -1596,6 +1605,10 @@ func (e *engine) onReject(ev *events.CallReject) {
 			Msg("a group invitee rejected; the group call goes on")
 		return
 	}
+	if m.direction == CallDirectionOutgoing && !m.group && reason == signaling.RejectReasonEnc {
+		go e.resendOfferOnDecryptionFailure(ev)
+		return
+	}
 	if m.direction == CallDirectionOutgoing && !m.group && rejectSpeaksForOneDevice(ev.From, reason) {
 		e.c.log.Info().
 			Str("call_id", ev.CallID).
@@ -1843,6 +1856,11 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 		}
 		ackType := ack.AttrGetter().OptionalString("type")
 		if ackType == "offer" && e.onInviteOfferRefused(callID, ack, errCode) {
+			return
+		}
+		if ackType == "offer" && e.isRetryOffer(callID, ack.AttrGetter().OptionalString("id")) {
+			e.c.log.Warn().Str("call_id", callID).Str("error_code", errCode).
+				Msg("server refused an offer sent again to one device; the call goes on")
 			return
 		}
 		if !callAckErrorEndsCall(ackType) {

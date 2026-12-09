@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — offers a callee device could not decrypt — `implemented`
+
+- When a callee device answers our 1:1 offer with `<reject reason="enc" count><registration/>` (it could not decrypt the call key), its Signal session is dropped if its registration id changed, and the offer is rebuilt for that device alone with the key sealed again and the enc `count` it asked for. Only while nobody has answered, only for a device the offer went to, only for a newer count, up to 5, as WA's `handle_reject` / `rebuild_and_send_retry_offer` and WA Web's `resendOfferOnDecryptionFailure` do. Before, that device stayed silent for the whole call. Unit test passes for the checks; NOT VALIDATED live.
+
 ### engine — group key switches without dropped audio — `implemented`
 
 - After a rekey the keys it replaced still open RTP and SRTCP for 5 seconds, as WA's engine keeps the replaced SRTP context and retries a packet that fails authentication with it (`copy_srtp_old_context`, `srtp_rtp_cb` "Failed to unprotect with old key", window `transport_srtp.old_key_valid_threshold`, which the server sends as 5000 and the wasm caps at 5000 ms). Before, every packet still in flight, and every packet from someone who took the new key a moment after us, was dropped at each join or leave. Unit test passes; NOT VALIDATED live.

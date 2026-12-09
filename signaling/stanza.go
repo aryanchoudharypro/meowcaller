@@ -41,6 +41,9 @@ type OfferDeviceKey struct {
 	DeviceJid  types.JID
 	Ciphertext []byte
 	EncType    string // "pkmsg" or "msg"
+	// RetryCount is the enc count: 0 on the first offer, the callee's
+	// count on an offer sent again after it could not decrypt one.
+	RetryCount int
 }
 
 // OfferParams are the inputs to BuildOffer.
@@ -119,7 +122,7 @@ func encNode(dk OfferDeviceKey) waBinary.Node {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/wacore/src/voip/stanza.rs#L101-L108
 	return waBinary.Node{
 		Tag:     "enc",
-		Attrs:   waBinary.Attrs{"v": "2", "type": dk.EncType, "count": "0"},
+		Attrs:   waBinary.Attrs{"v": "2", "type": dk.EncType, "count": strconv.Itoa(dk.RetryCount)},
 		Content: dk.Ciphertext,
 	}
 }
