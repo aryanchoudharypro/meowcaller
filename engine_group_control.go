@@ -293,6 +293,8 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 	}
 	m.group = true
 	m.groupUpdate = &stored
+	earlyEpoch, earlyEpochTxID := m.earlyEpoch, m.earlyEpochTxID
+	m.earlyEpoch, m.earlyEpochTxID = nil, 0
 	if !update.CallCreator.IsEmpty() {
 		m.creator = update.CallCreator
 	}
@@ -337,6 +339,12 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 		}
 		call.setGroupState(groupCallStateFromUpdate(stored))
 		call.pruneScreenShares(stored)
+	}
+	if len(earlyEpoch) == 32 {
+		if err := e.installGroupEpoch(update.CallID, earlyEpochTxID, earlyEpoch); err != nil {
+			e.c.log.Warn().Err(err).Str("call_id", update.CallID).Msg("installing the group key that came before the upgrade failed")
+		}
+		clear(earlyEpoch)
 	}
 	e.maybeStartMedia(update.CallID)
 	e.retryGroupAccept(update.CallID, stored)
@@ -406,9 +414,24 @@ func (e *engine) installGroupEpoch(callID string, transactionID uint32, rawKey [
 	}
 	e.mu.Lock()
 	m := e.calls[callID]
-	if m == nil || !m.group {
+	if m == nil {
 		e.mu.Unlock()
 		return fmt.Errorf("meowcaller: unknown group call %s", callID)
+	}
+	if !m.group {
+		// Source of truth: WA Web VoIP wasm rEjXwUYzMaj handle_enc_rekey (func 13635) caches an enc_rekey that is ahead of the call ("received early enc_rekey ... cached and will be processed later").
+		// The person who added someone to our 1:1 can key the group before
+		// its group update reaches us; the key it was sealed for is gone
+		// once decrypted, so it is kept for the promotion.
+		if transactionID > m.earlyEpochTxID {
+			clear(m.earlyEpoch)
+			m.earlyEpoch = bytes.Clone(rawKey)
+			m.earlyEpochTxID = transactionID
+		}
+		e.mu.Unlock()
+		e.c.log.Info().Str("call_id", callID).Uint32("transaction_id", transactionID).
+			Msg("group key came before the call became a group call; kept for the upgrade")
+		return nil
 	}
 	if m.hasGroupEpoch {
 		switch {

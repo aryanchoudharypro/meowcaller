@@ -982,30 +982,40 @@ func (r *participantReceiveRegistry) DecodeAudio(packet []byte) (decodedParticip
 
 	receiver.mu.Lock()
 	defer receiver.mu.Unlock()
-	authenticatedHeader, payload, ok := receiver.pipe.UnprotectAudio(packet)
+	authenticatedHeader, payload, ok, onPrevKeys := receiver.pipe.unprotectAudio(packet)
+	if ok && !onPrevKeys {
+		return r.decodeAuthenticatedAudio(receiver, authenticatedHeader, payload), true
+	}
 	if !ok {
 		r.log.Debug().
 			Uint32("ssrc", header.Ssrc).
 			Str("participant_id", receiver.participantID).
 			Msg("participant audio failed authentication")
-		stale := r.hasEpoch && receiver.staleKeyPackets < staleSenderKeyPackets && receiver.pipe.matchesPrevRecvKeys(packet)
-		if !receiver.keyMismatchNoted {
-			receiver.keyMismatchNoted = true
-			r.log.Info().
-				Str("call_id", r.callID).
-				Uint32("ssrc", header.Ssrc).
-				Str("participant_id", receiver.participantID).
-				Bool("has_epoch", r.hasEpoch).
-				Uint32("epoch_transaction_id", r.installedEpoch.transactionID).
-				Bool("matches_previous_keys", stale).
-				Msg("participant audio does not match the current group key")
+	}
+	if !receiver.keyMismatchNoted {
+		receiver.keyMismatchNoted = true
+		r.log.Info().
+			Str("call_id", r.callID).
+			Uint32("ssrc", header.Ssrc).
+			Str("participant_id", receiver.participantID).
+			Bool("has_epoch", r.hasEpoch).
+			Uint32("epoch_transaction_id", r.installedEpoch.transactionID).
+			Bool("opened_with_previous_keys", onPrevKeys).
+			Bool("matches_previous_keys", onPrevKeys || receiver.pipe.matchesPrevRecvKeys(packet)).
+			Msg("participant audio does not match the current group key")
+	}
+	// Audio still on the keys from before the epoch plays while those keys
+	// are valid, but a sender that keeps using them, or any key we can't
+	// open, past a few seconds is sent the epoch once: two quick rekeys (a
+	// second person added right after the first) leave a sender that missed
+	// both on a key older than the one we keep.
+	if r.hasEpoch && receiver.staleKeyPackets < staleSenderKeyPackets {
+		receiver.staleKeyPackets++
+		if receiver.staleKeyPackets == staleSenderKeyPackets && r.onStaleSender != nil && !receiver.deviceJID.IsEmpty() {
+			go r.onStaleSender(receiver.deviceJID)
 		}
-		if stale {
-			receiver.staleKeyPackets++
-			if receiver.staleKeyPackets == staleSenderKeyPackets && r.onStaleSender != nil && !receiver.deviceJID.IsEmpty() {
-				go r.onStaleSender(receiver.deviceJID)
-			}
-		}
+	}
+	if !ok {
 		return decodedParticipantAudio{}, false
 	}
 	return r.decodeAuthenticatedAudio(receiver, authenticatedHeader, payload), true

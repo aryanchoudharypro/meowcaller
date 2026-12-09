@@ -228,6 +228,7 @@ func TestParticipantReceiveRegistryAppliesSharedRawEpochToSenderAndEveryReceiver
 			t.Fatalf("raw epoch did not activate receiver %s: %+v", participant, audio)
 		}
 		oldPacket, _ := protectParticipantAudio(t, callKey, self, participant, []byte{0xee})
+		pastOldKeyWindow(t)
 		if _, ok = registry.DecodeAudio(oldPacket); ok {
 			t.Fatalf("old call-key packet authenticated for %s", participant)
 		}
@@ -466,6 +467,7 @@ func TestParticipantReceiveRegistryAppliesSharedRawEpochToAllRTPStreams(t *testi
 	oldVideoPacket, _ := protectParticipantRTP(
 		t, callKey, self, added, rtp.VideoSlotWord, rtp.RtpPayloadTypeH264, []byte{0x65, 0x02},
 	)
+	pastOldKeyWindow(t)
 	if _, ok = registry.UnprotectVideo(oldVideoPacket); ok {
 		t.Fatal("added participant video authenticated under the old call key")
 	}
@@ -1556,7 +1558,7 @@ func TestParticipantReceiveRegistryAuthenticatesDualStreamScreenShare(t *testing
 	}
 }
 
-func TestPreviousKeysOnlyDiagnoseAFailedPacket(t *testing.T) {
+func TestPreviousKeysOnlyDiagnoseAFailedPacketAfterTheirWindow(t *testing.T) {
 	callKey := iota32()
 	rawKey := bytes.Repeat([]byte{0x5a}, 32)
 	self := mediaTestJID("111111111111111", 14)
@@ -1574,6 +1576,7 @@ func TestPreviousKeysOnlyDiagnoseAFailedPacket(t *testing.T) {
 		t.Fatalf("apply raw epoch: %v", err)
 	}
 	old, _ := protectParticipantRTP(t, callKey, self, peer, 0, rtp.RtpPayloadTypeOpus, []byte{0x01, 0x02})
+	pastOldKeyWindow(t)
 	if _, ok := registry.DecodeAudio(old); ok {
 		t.Fatal("audio on the pre-rekey keys was accepted")
 	}
@@ -1605,6 +1608,7 @@ func TestStaleSenderIsReportedOncePerEpoch(t *testing.T) {
 		t.Fatalf("apply raw epoch: %v", err)
 	}
 	old, _ := protectParticipantRTP(t, callKey, self, peer, 0, rtp.RtpPayloadTypeOpus, []byte{0x01, 0x02})
+	pastOldKeyWindow(t)
 	for n := range 2 * staleSenderKeyPackets {
 		if _, ok := registry.DecodeAudio(old); ok {
 			t.Fatal("audio on the pre-rekey keys was accepted")
@@ -1624,5 +1628,66 @@ func TestStaleSenderIsReportedOncePerEpoch(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if len(reported) != 0 {
 		t.Fatal("reported the same sender twice in one epoch")
+	}
+}
+
+// pastOldKeyWindow moves the receive clock past the time the keys a rekey
+// replaced may still open media.
+func pastOldKeyWindow(t *testing.T) {
+	t.Helper()
+	previous := mediaClock
+	mediaClock = func() time.Time { return time.Now().Add(oldKeyValidWindow + time.Second) }
+	t.Cleanup(func() { mediaClock = previous })
+}
+
+// Media still on the keys a rekey replaced plays for WA's 5 s window, as WA's
+// engine retries the old SRTP context; after it the packet fails. A sender
+// still on the old keys counts toward being sent the epoch either way.
+func TestPreviousKeysOpenMediaForFiveSeconds(t *testing.T) {
+	callKey := iota32()
+	rawKey := bytes.Repeat([]byte{0x5a}, 32)
+	self := mediaTestJID("111111111111111", 14)
+	peer := mediaTestJID("222222222222222", 0)
+	added := mediaTestJID("333333333333333", 43)
+	pending := mediaTestJID("444444444444444", 63)
+	registry, err := newParticipantReceiveRegistry("CID", callKey, self.String(), peer.String(), nil)
+	if err != nil {
+		t.Fatalf("new registry: %v", err)
+	}
+	if err = registry.ApplyGroupUpdate(mediaTestGroupUpdate(self, peer, added, pending, 17, true)); err != nil {
+		t.Fatalf("apply roster: %v", err)
+	}
+	if err = registry.ApplyGroupRawEpoch(17, rawKey); err != nil {
+		t.Fatalf("apply raw epoch: %v", err)
+	}
+	first, _ := protectParticipantRTP(t, callKey, self, peer, 0, rtp.RtpPayloadTypeOpus, []byte{0x01, 0x02})
+	if _, ok := registry.DecodeAudio(first); !ok {
+		t.Fatal("audio on the replaced keys was dropped inside the window")
+	}
+	receiver := registry.byDeviceID[rtp.FormatE2ESrtpParticipantID(peer.String())]
+	if receiver == nil || receiver.staleKeyPackets != 1 {
+		t.Fatal("audio on the replaced keys was not counted as stale")
+	}
+	current, _ := protectRawParticipantAudio(t, rawKey, peer, []byte{0x03})
+	if _, ok := registry.DecodeAudio(current); !ok {
+		t.Fatal("audio on the current keys was dropped")
+	}
+
+	// A second rekey replaces the first epoch; the call key is now two back.
+	nextKey := bytes.Repeat([]byte{0x6b}, 32)
+	if err = registry.ApplyGroupUpdate(mediaTestGroupUpdate(self, peer, added, pending, 18, true)); err != nil {
+		t.Fatalf("apply second roster: %v", err)
+	}
+	if err = registry.ApplyGroupRawEpoch(18, nextKey); err != nil {
+		t.Fatalf("apply second epoch: %v", err)
+	}
+	onFirstEpoch, _ := protectRawParticipantAudio(t, rawKey, peer, []byte{0x04})
+	if _, ok := registry.DecodeAudio(onFirstEpoch); !ok {
+		t.Fatal("audio on the first epoch was dropped right after the second")
+	}
+	pastOldKeyWindow(t)
+	again, _ := protectRawParticipantAudio(t, rawKey, peer, []byte{0x05})
+	if _, ok := registry.DecodeAudio(again); ok {
+		t.Fatal("audio on the replaced keys still opened after the window")
 	}
 }

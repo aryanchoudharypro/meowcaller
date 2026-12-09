@@ -3,6 +3,7 @@ package meowcaller
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/whatsmeow/types"
@@ -159,23 +160,23 @@ func phaseName(p CallPhase) string {
 // MediaPipeline composes the outbound (protect) and inbound (unprotect) E2E 1:1
 // media path. SFrame is omitted (plain Opus inside WAHKDF SRTP).
 type MediaPipeline struct {
-	sendMu       sync.Mutex
-	sendKeys     srtp.E2eSrtpKeys
-	recvKeys     srtp.E2eSrtpKeys
-	// prevRecvKeys are the receive keys the last group rekey replaced. They
-	// never authenticate media; they only let a failure say which key the
-	// sender is still on.
-	prevRecvKeys srtp.E2eSrtpKeys
-	warpMITagLen int
-	stream       *rtp.RtpStream
-	sendRoc      srtp.RocTracker
-	recvMu       sync.Mutex
-	recvRoc      srtp.RecvRocTracker
-	auxRoc       map[uint32]*srtp.RecvRocTracker
-	packetsSent  atomic.Uint32
-	octetsSent   atomic.Uint32
-	rtpTimestamp atomic.Uint32
-	log          zerolog.Logger
+	sendMu   sync.Mutex
+	sendKeys srtp.E2eSrtpKeys
+	recvKeys srtp.E2eSrtpKeys
+	// prevRecvKeys are the receive keys the last group rekey replaced. Until
+	// prevRecvUntil they still open a packet the current keys reject.
+	prevRecvKeys  srtp.E2eSrtpKeys
+	prevRecvUntil time.Time
+	warpMITagLen  int
+	stream        *rtp.RtpStream
+	sendRoc       srtp.RocTracker
+	recvMu        sync.Mutex
+	recvRoc       srtp.RecvRocTracker
+	auxRoc        map[uint32]*srtp.RecvRocTracker
+	packetsSent   atomic.Uint32
+	octetsSent    atomic.Uint32
+	rtpTimestamp  atomic.Uint32
+	log           zerolog.Logger
 }
 
 // RekeyRecv switches the receive keystream to the companion device that answered an
@@ -235,12 +236,32 @@ func (p *MediaPipeline) installSendKeys(sendKeys srtp.E2eSrtpKeys) {
 
 func (p *MediaPipeline) installRecvKeysPreservingROC(recvKeys srtp.E2eSrtpKeys) {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/cbe1446dabb5842362b1a4362d4100ec15d8254f/datasheets/group-media-key-epoch.md#L122-L136
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj pjmedia_transport_srtp_add (func 11180) keeps the replaced SRTP context (copy_srtp_old_context) and srtp_rtp_cb (func 11192) / srtp_rtcp_cb (func 11196) retry a packet that fails authentication with it while it is younger than transport_srtp.old_key_valid_threshold, capped at 5000 ms (func 11185).
 	p.recvMu.Lock()
 	if recvKeys != p.recvKeys {
 		p.prevRecvKeys = p.recvKeys
+		p.prevRecvUntil = mediaClock().Add(oldKeyValidWindow)
 	}
 	p.recvKeys = recvKeys
 	p.recvMu.Unlock()
+}
+
+// oldKeyValidWindow is how long the keys a rekey replaced still open media:
+// the in-flight packets and the senders that take the new epoch a little
+// later than we do. WA's engine caps the window at 5000 ms and the server
+// sends transport_srtp.old_key_valid_threshold=5000.
+const oldKeyValidWindow = 5 * time.Second
+
+// mediaClock is the receive path's clock; tests replace it.
+var mediaClock = time.Now
+
+// prevRecvKeysLocked returns the replaced keys while they may still open media.
+// The caller holds recvMu.
+func (p *MediaPipeline) prevRecvKeysLocked() (*srtp.E2eSrtpKeys, bool) {
+	if p.prevRecvKeys == (srtp.E2eSrtpKeys{}) || !mediaClock().Before(p.prevRecvUntil) {
+		return nil, false
+	}
+	return &p.prevRecvKeys, true
 }
 
 // matchesPrevRecvKeys reports whether a packet that failed authentication
@@ -269,6 +290,7 @@ func (p *MediaPipeline) installRecvKeys(recvKeys srtp.E2eSrtpKeys) {
 	p.recvMu.Lock()
 	p.recvKeys = recvKeys
 	p.prevRecvKeys = srtp.E2eSrtpKeys{}
+	p.prevRecvUntil = time.Time{}
 	p.recvRoc = srtp.RecvRocTracker{}
 	p.auxRoc = nil
 	p.recvMu.Unlock()
@@ -387,11 +409,16 @@ func (p *MediaPipeline) UnprotectAuxiliary(packet []byte) (rtp.RtpHeader, []byte
 	}
 	roc := tracker.EstimateRoc(header.SequenceNumber)
 	tag := packet[len(withoutTag):]
-	if !srtp.VerifyWarpMITag(p.recvKeys.AuthKey[:], withoutTag, roc, p.warpMITagLen, tag, p.log) {
-		p.log.Debug().Uint32("ssrc", header.Ssrc).Uint16("seq", header.SequenceNumber).Msg("unprotect auxiliary: WARP MI authentication failed")
-		return rtp.RtpHeader{}, nil, false
+	keys := &p.recvKeys
+	if !srtp.VerifyWarpMITag(keys.AuthKey[:], withoutTag, roc, p.warpMITagLen, tag, p.log) {
+		prev, ok := p.prevRecvKeysLocked()
+		if !ok || !srtp.VerifyWarpMITag(prev.AuthKey[:], withoutTag, roc, p.warpMITagLen, tag, p.log) {
+			p.log.Debug().Uint32("ssrc", header.Ssrc).Uint16("seq", header.SequenceNumber).Msg("unprotect auxiliary: WARP MI authentication failed")
+			return rtp.RtpHeader{}, nil, false
+		}
+		keys = prev
 	}
-	plain, err := srtp.CryptPayload(&p.recvKeys, header.Ssrc, header.SequenceNumber, roc, withoutTag[headerLen:])
+	plain, err := srtp.CryptPayload(keys, header.Ssrc, header.SequenceNumber, roc, withoutTag[headerLen:])
 	if err != nil {
 		p.log.Debug().Err(err).Uint32("ssrc", header.Ssrc).Uint16("seq", header.SequenceNumber).Msg("unprotect auxiliary: SRTP decrypt failed")
 		return rtp.RtpHeader{}, nil, false
@@ -421,38 +448,51 @@ func (p *MediaPipeline) SenderStats() rtp.RtcpSenderStats {
 // malformed or unauthenticated packet.
 func (p *MediaPipeline) UnprotectAudio(packet []byte) (rtp.RtpHeader, []byte, bool) {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/src/voip/session.rs#L155-L175
+	header, plain, ok, _ := p.unprotectAudio(packet)
+	return header, plain, ok
+}
+
+// unprotectAudio is UnprotectAudio that also says whether the packet only
+// opened with the keys the last rekey replaced.
+func (p *MediaPipeline) unprotectAudio(packet []byte) (rtp.RtpHeader, []byte, bool, bool) {
+	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/src/voip/session.rs#L155-L175
 	if len(packet) < 12+p.warpMITagLen {
 		p.log.Debug().Int("packet_bytes", len(packet)).Int("min_bytes", 12+p.warpMITagLen).Msg("unprotect: packet too short")
-		return rtp.RtpHeader{}, nil, false
+		return rtp.RtpHeader{}, nil, false, false
 	}
 	withoutTag := packet[:len(packet)-p.warpMITagLen]
 	header, ok := rtp.ParseRtpHeader(withoutTag)
 	if !ok {
 		p.log.Debug().Int("packet_bytes", len(packet)).Msg("unprotect: malformed RTP header")
-		return rtp.RtpHeader{}, nil, false
+		return rtp.RtpHeader{}, nil, false, false
 	}
 	headerLen, ok := rtp.RtpHeaderByteLength(withoutTag)
 	if !ok || len(withoutTag) <= headerLen {
 		p.log.Debug().Uint32("ssrc", header.Ssrc).Int("header_bytes", headerLen).Msg("unprotect: header length invalid or no payload")
-		return rtp.RtpHeader{}, nil, false
+		return rtp.RtpHeader{}, nil, false, false
 	}
 	p.recvMu.Lock()
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/2f001b5a3d6374cc5cf7177792c2a81f87a54080/wacore/src/voip/session.rs#L239-L250
 	roc := p.recvRoc.EstimateRoc(header.SequenceNumber)
 	tag := packet[len(withoutTag):]
-	if !srtp.VerifyWarpMITag(p.recvKeys.AuthKey[:], withoutTag, roc, p.warpMITagLen, tag, p.log) {
-		p.recvMu.Unlock()
-		p.log.Debug().Uint32("ssrc", header.Ssrc).Uint16("seq", header.SequenceNumber).Uint32("roc", roc).Msg("unprotect: WARP MI authentication failed")
-		return rtp.RtpHeader{}, nil, false
+	keys, onPrevKeys := &p.recvKeys, false
+	if !srtp.VerifyWarpMITag(keys.AuthKey[:], withoutTag, roc, p.warpMITagLen, tag, p.log) {
+		prev, ok := p.prevRecvKeysLocked()
+		if !ok || !srtp.VerifyWarpMITag(prev.AuthKey[:], withoutTag, roc, p.warpMITagLen, tag, p.log) {
+			p.recvMu.Unlock()
+			p.log.Debug().Uint32("ssrc", header.Ssrc).Uint16("seq", header.SequenceNumber).Uint32("roc", roc).Msg("unprotect: WARP MI authentication failed")
+			return rtp.RtpHeader{}, nil, false, false
+		}
+		keys, onPrevKeys = prev, true
 	}
 	p.recvRoc.CommitRoc(roc, header.SequenceNumber)
-	plain, err := srtp.CryptPayload(&p.recvKeys, header.Ssrc, header.SequenceNumber, roc, withoutTag[headerLen:])
+	plain, err := srtp.CryptPayload(keys, header.Ssrc, header.SequenceNumber, roc, withoutTag[headerLen:])
 	p.recvMu.Unlock()
 	if err != nil {
 		p.log.Debug().Err(err).Uint32("ssrc", header.Ssrc).Uint16("seq", header.SequenceNumber).Uint32("roc", roc).Msg("unprotect: SRTP decrypt failed")
-		return rtp.RtpHeader{}, nil, false
+		return rtp.RtpHeader{}, nil, false, false
 	}
 	p.log.Trace().Uint32("ssrc", header.Ssrc).Uint16("seq", header.SequenceNumber).Uint32("roc", roc).
-		Int("plain_bytes", len(plain)).Msg("unprotected audio frame")
-	return header, plain, true
+		Int("plain_bytes", len(plain)).Bool("previous_keys", onPrevKeys).Msg("unprotected audio frame")
+	return header, plain, true, onPrevKeys
 }

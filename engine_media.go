@@ -2163,8 +2163,10 @@ type mediaSrtcpSender struct {
 }
 
 type mediaSrtcpReceiver struct {
-	mu   sync.Mutex
-	keys srtp.E2eSrtpKeys
+	mu        sync.Mutex
+	keys      srtp.E2eSrtpKeys
+	prevKeys  srtp.E2eSrtpKeys
+	prevUntil time.Time
 }
 
 func newMediaSrtcpReceiver(callKey []byte, peerLID string) (*mediaSrtcpReceiver, error) {
@@ -2186,7 +2188,12 @@ func (r *mediaSrtcpReceiver) rekey(callKey []byte, peerLID string) error {
 
 func (r *mediaSrtcpReceiver) installKeys(keys srtp.E2eSrtpKeys) {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/wacore/src/voip/e2e_srtp.rs#L34-L70
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj srtp_rtcp_cb (func 11196) retries with the replaced context ("failed to get old ctx").
 	r.mu.Lock()
+	if keys != r.keys {
+		r.prevKeys = r.keys
+		r.prevUntil = mediaClock().Add(oldKeyValidWindow)
+	}
 	r.keys = keys
 	r.mu.Unlock()
 }
@@ -2194,7 +2201,11 @@ func (r *mediaSrtcpReceiver) installKeys(keys srtp.E2eSrtpKeys) {
 func (r *mediaSrtcpReceiver) unprotect(senderSSRC uint32, packet []byte) ([]byte, uint32, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return srtp.UnprotectSrtcp(&r.keys, senderSSRC, packet)
+	plain, index, ok := srtp.UnprotectSrtcp(&r.keys, senderSSRC, packet)
+	if ok || r.prevKeys == (srtp.E2eSrtpKeys{}) || !mediaClock().Before(r.prevUntil) {
+		return plain, index, ok
+	}
+	return srtp.UnprotectSrtcp(&r.prevKeys, senderSSRC, packet)
 }
 
 func newMediaSrtcpSender(callKey []byte, selfLID string, ssrc uint32, profile bool) (*mediaSrtcpSender, error) {

@@ -143,7 +143,11 @@ type engineCall struct {
 	groupRawEpoch        []byte
 	groupEpochTxID       uint32
 	hasGroupEpoch        bool
-	started              bool
+	// earlyEpoch holds an enc_rekey that came while the call was still 1:1
+	// for us, until the group update that makes it a group call.
+	earlyEpoch     []byte
+	earlyEpochTxID uint32
+	started        bool
 	// p2pSettings are this call's server P2P gates and p2pConn its direct
 	// path attempt, if one runs.
 	p2pSettings       p2p.VoipSettings
@@ -2268,6 +2272,8 @@ func (e *engine) finishCall(callID, reason string) {
 		}
 		clear(m.groupRawEpoch)
 		m.groupRawEpoch = nil
+		clear(m.earlyEpoch)
+		m.earlyEpoch = nil
 		receivers = m.groupReceivers
 		m.groupReceivers = nil
 		call = m.call

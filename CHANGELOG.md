@@ -7,6 +7,12 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — group key switches without dropped audio — `implemented`
+
+- After a rekey the keys it replaced still open RTP and SRTCP for 5 seconds, as WA's engine keeps the replaced SRTP context and retries a packet that fails authentication with it (`copy_srtp_old_context`, `srtp_rtp_cb` "Failed to unprotect with old key", window `transport_srtp.old_key_valid_threshold`, which the server sends as 5000 and the wasm caps at 5000 ms). Before, every packet still in flight, and every packet from someone who took the new key a moment after us, was dropped at each join or leave. Unit test passes; NOT VALIDATED live.
+- A participant whose audio we can't open with the current key for about 50 packets is sent the epoch once, whatever key it is on. Before, only a sender on the one key before the current one was noticed, so after two quick rekeys (a second person added right after the first) the original 1:1 peer stayed on the 1:1 key, two back, and was never sent the epoch. Unit test passes; NOT VALIDATED live.
+- A group key that arrives while the call is still 1:1 for us (the person who added someone keyed the group before its group update reached us) is kept and installed when the call becomes a group call, as WA's engine caches an early `enc_rekey`. Before, it was decrypted and thrown away, and we heard nobody until someone resent it. Unit test passes; NOT VALIDATED live.
+
 ### engine — terminates and lonely group calls like WA's call engine — `implemented`
 
 - In a group call we are in, a terminate no longer ends the call when WA's engine would drop it: a transaction-id older than the roster (`Ignoring out-of-order terminate for group call`), a one-to-one terminate with no transaction-id from someone other than the call (`Ignoring one-to-one terminate in group call`), or a joinable terminate while we are connected (`handle_terminate: ignoring joinable terminate`), unless it says another of our devices took the call. It is acked with `type="terminate"` and the call goes on. Unit test passes; NOT VALIDATED live.

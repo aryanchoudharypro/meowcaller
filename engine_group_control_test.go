@@ -1,6 +1,7 @@
 package meowcaller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strconv"
@@ -639,5 +640,35 @@ func TestLonelyTimerRunsOnlyWhileWeAreAloneInTheGroupCall(t *testing.T) {
 	eng.updateGroupLonelyTimer("GROUP")
 	if m.lonelyTimer != nil {
 		t.Fatal("lonely timer kept running after someone came back")
+	}
+}
+
+// Someone added to our 1:1 can send its group key before the group update
+// that upgrades the call reaches us. The key is kept and installed on the
+// upgrade instead of being lost.
+func TestGroupKeyBeforeTheUpgradeIsInstalledOnIt(t *testing.T) {
+	eng, _ := testEngineWithOutgoingCallToDevices(nil)
+	eng.sendCallNode = func(context.Context, waBinary.Node) error { return nil }
+	m := eng.calls["CID"]
+	key := bytes.Repeat([]byte{0x42}, 32)
+	if err := eng.installGroupEpoch("CID", 7, key); err != nil {
+		t.Fatalf("early key: %v", err)
+	}
+	if m.hasGroupEpoch || m.earlyEpochTxID != 7 {
+		t.Fatalf("early key installed %t, kept for transaction %d", m.hasGroupEpoch, m.earlyEpochTxID)
+	}
+	if err := eng.installGroupEpoch("CID", 6, bytes.Repeat([]byte{0x41}, 32)); err != nil || m.earlyEpochTxID != 7 {
+		t.Fatalf("an older early key replaced the newer one (err %v, kept %d)", err, m.earlyEpochTxID)
+	}
+	if _, outcome := eng.applyGroupUpdate(groupCallUpdate{
+		CallID: "CID", CallCreator: creatorJID(), TransactionID: 7, Media: "audio",
+	}); outcome != groupUpdateApplied {
+		t.Fatalf("outcome = %v", outcome)
+	}
+	if !m.hasGroupEpoch || m.groupEpochTxID != 7 || !bytes.Equal(m.groupRawEpoch, key) {
+		t.Fatalf("group key after the upgrade: installed %t transaction %d", m.hasGroupEpoch, m.groupEpochTxID)
+	}
+	if m.earlyEpoch != nil {
+		t.Fatal("the early key was kept after it was installed")
 	}
 }
