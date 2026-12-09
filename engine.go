@@ -95,7 +95,11 @@ type engineCall struct {
 	offerRetries map[types.JID]int
 	// retryOfferIDs are the stanza ids of offers sent again to one device;
 	// the server refusing one says nothing about the call.
-	retryOfferIDs        map[string]bool
+	retryOfferIDs map[string]bool
+	// lobbyID is the id of the <lobby> a join sent, and lobbyAcked is closed
+	// when the server answers it.
+	lobbyID              string
+	lobbyAcked           chan struct{}
 	notifiedOtherDevices bool
 	// ringTimer ends the call if nobody answers in time: the caller timeout for
 	// a call we placed (offerSentAt is when it started), the callee ringing
@@ -1849,6 +1853,11 @@ func (e *engine) applyGroupAckVoipSettings(callID string, ack *waBinary.Node) {
 // caller bring up media. An error ack to the offer or accept tears the call down;
 // one to anything else (a video state, a mute) only fails that stanza.
 func (e *engine) onCallAck(ack *waBinary.Node) {
+	ackKind := ack.AttrGetter().OptionalString("type")
+	lobbyAnswered := (ackKind == "lobby" || ackKind == "") && e.onLobbyAck(ack)
+	if lobbyAnswered && ack.AttrGetter().OptionalString("error") != "" {
+		return
+	}
 	if errCode := ack.AttrGetter().String("error"); errCode != "" {
 		callID := ""
 		if en := findChild(ack, "error"); en != nil {

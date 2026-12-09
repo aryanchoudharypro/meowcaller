@@ -182,6 +182,20 @@ func BuildActiveGroupAccept(callID string, callCreator types.JID, requestID stri
 	return accept, nil
 }
 
+// BuildGroupLobby builds <call to=call-id@call><lobby call-id call-creator/></call>,
+// which WA's engine sends first when it joins a group call already going on.
+func BuildGroupLobby(callID string, callCreator types.JID, requestID string) (waBinary.Node, error) {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj serialize_lobby (func 12352: tag "lobby", populate_common_call_attr call-id + call-creator, query="1" only for a lobby query) sent by make_and_send_lobby_msg from handle_offer (func 13718) for a join's offer_for_join.
+	if callID == "" || callCreator.IsEmpty() || requestID == "" {
+		return waBinary.Node{}, fmt.Errorf("signaling: build group lobby: incomplete identity")
+	}
+	node := callWrap(types.NewJID(callID, "call"), nil, waBinary.Node{
+		Tag: "lobby", Attrs: waBinary.Attrs{"call-id": callID, "call-creator": callCreator},
+	})
+	node.Attrs["id"] = requestID
+	return node, nil
+}
+
 // GroupCallMinRemoteParticipants is the fewest remote users a new group call may
 // ring: two for an ad-hoc call, one for a call bound to a group.
 func GroupCallMinRemoteParticipants(groupBound bool) int {

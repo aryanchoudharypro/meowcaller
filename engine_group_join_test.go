@@ -81,17 +81,35 @@ func TestJoinOngoingCallAcceptsLate(t *testing.T) {
 	eng, call, sent := testEngineWithGroupInvite("GCALL")
 	_ = call.Reject()
 	*sent = nil
+	capture := eng.sendCallNode
+	eng.sendCallNode = func(ctx context.Context, node waBinary.Node) error {
+		err := capture(ctx, node)
+		if children := node.GetChildren(); len(children) == 1 && children[0].Tag == "lobby" {
+			go eng.onCallAck(&waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{
+				"id": node.Attrs["id"], "class": "call", "type": "lobby",
+			}})
+		}
+		return err
+	}
+	started := time.Now()
 	joined, err := eng.c.JoinOngoingCall(context.Background(), "GCALL", false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if time.Since(started) >= joinLobbyWait {
+		t.Fatal("the join waited out the lobby although it was answered")
+	}
 	if joined.State() != CallPhaseConnecting {
 		t.Fatalf("joined call phase %v", joined.State())
 	}
-	if len(*sent) != 1 {
-		t.Fatalf("sent %d nodes, want the accept", len(*sent))
+	if len(*sent) != 2 {
+		t.Fatalf("sent %d nodes, want the lobby then the accept", len(*sent))
 	}
-	node := (*sent)[0]
+	lobby, node := (*sent)[0], (*sent)[1]
+	if lobby.Attrs["to"] != types.NewJID("GCALL", "call") || lobby.GetChildren()[0].Tag != "lobby" ||
+		lobby.GetChildren()[0].Attrs["call-id"] != "GCALL" {
+		t.Fatalf("join opened with %v", lobby)
+	}
 	if node.Attrs["to"] != types.NewJID("GCALL", "call") || node.GetChildren()[0].Tag != "accept" {
 		t.Fatalf("join sent %v", node)
 	}

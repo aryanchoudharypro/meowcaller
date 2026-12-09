@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — joining a group call already going on opens with a lobby — `implemented`
+
+- JoinOngoingCall now sends `<lobby call-id call-creator/>` to the call first, as WA's engine does for a join (`join_ongoing_call_internal` builds an offer_for_join; `handle_offer` sends `make_and_send_lobby_msg` for it), waits up to 3 s for the server's lobby ack (its group_info roster is applied like an offer ack's), then sends the accept as before. A refused or unanswered lobby still goes on to the accept. Unit test passes; NOT VALIDATED live.
+
 ### engine — offers a callee device could not decrypt — `implemented`
 
 - When a callee device answers our 1:1 offer with `<reject reason="enc" count><registration/>` (it could not decrypt the call key), its Signal session is dropped if its registration id changed, and the offer is rebuilt for that device alone with the key sealed again and the enc `count` it asked for. Only while nobody has answered, only for a device the offer went to, only for a newer count, up to 5, as WA's `handle_reject` / `rebuild_and_send_retry_offer` and WA Web's `resendOfferOnDecryptionFailure` do. Before, that device stayed silent for the whole call. Unit test passes for the checks; NOT VALIDATED live.

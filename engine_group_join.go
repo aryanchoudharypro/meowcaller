@@ -101,6 +101,7 @@ func (e *engine) joinOngoingCall(ctx context.Context, callID string, video bool)
 		notify(list)
 	}
 
+	e.sendJoinLobby(ctx, callID, joinable.Creator)
 	accept, err := signaling.BuildActiveGroupAccept(callID, joinable.Creator, e.nextCallNodeID())
 	if err == nil {
 		err = e.transmitCallNode(ctx, accept)
@@ -112,6 +113,71 @@ func (e *engine) joinOngoingCall(ctx context.Context, callID string, video bool)
 	e.c.log.Info().Str("call_id", callID).Bool("video", video).Msg("joining ongoing group call")
 	go e.watchJoin(callID, call)
 	return call, nil
+}
+
+// joinLobbyWait is how long a join waits for the server to answer its lobby
+// before it accepts anyway.
+const joinLobbyWait = 3 * time.Second
+
+// sendJoinLobby sends the <lobby> WA's engine opens a join with and waits a
+// moment for its ack, whose group_info gives the roster before we accept
+// (WA sends the accept before the ack too when the user is quick:
+// joinable_accept_before_lobby_ack). A refused or unanswered lobby still
+// goes on to the accept, which the server answers for itself.
+func (e *engine) sendJoinLobby(ctx context.Context, callID string, creator types.JID) {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj join_ongoing_call_internal (func 12625, voip_signaling_offer_for_join) then handle_offer (func 13718) make_and_send_lobby_msg for is_for_rejoin, and handle_lobby_ack ("Received kMessageTypeLobbyAck with %d participants").
+	id := e.nextCallNodeID()
+	lobby, err := signaling.BuildGroupLobby(callID, creator, id)
+	if err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", callID).Msg("build join lobby failed")
+		return
+	}
+	done := make(chan struct{})
+	e.mu.Lock()
+	if m := e.calls[callID]; m != nil {
+		m.lobbyID, m.lobbyAcked = id, done
+	}
+	e.mu.Unlock()
+	if err = e.transmitCallNode(ctx, lobby); err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", callID).Msg("send join lobby failed")
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(joinLobbyWait):
+		e.c.log.Debug().Str("call_id", callID).Msg("join lobby not answered in time; accepting anyway")
+	case <-ctx.Done():
+	}
+}
+
+// onLobbyAck notes the server's answer to a join lobby. A refusal is logged;
+// the join's accept still decides.
+func (e *engine) onLobbyAck(ack *waBinary.Node) bool {
+	id := ack.AttrGetter().OptionalString("id")
+	if id == "" {
+		return false
+	}
+	e.mu.Lock()
+	var done chan struct{}
+	var callID string
+	for cid, m := range e.calls {
+		if m.lobbyID == id && m.lobbyAcked != nil {
+			done, callID = m.lobbyAcked, cid
+			m.lobbyAcked = nil
+			break
+		}
+	}
+	e.mu.Unlock()
+	if done == nil {
+		return false
+	}
+	if code := ack.AttrGetter().OptionalString("error"); code != "" {
+		e.c.log.Warn().Str("call_id", callID).Str("error_code", code).Msg("server refused the join lobby; accepting anyway")
+	} else {
+		e.c.log.Info().Str("call_id", callID).Msg("join lobby answered")
+	}
+	close(done)
+	return true
 }
 
 // watchJoin ends a join the server never answered with a roster, so the call
