@@ -16,6 +16,10 @@ type CallLinkOptions struct {
 	Video bool
 }
 
+// CallLinkError is returned by JoinCallLink when the server refuses the
+// join; Code is its nack code.
+type CallLinkError = signaling.CallLinkError
+
 // CallLink is one reusable public call-link token and URL.
 type CallLink struct {
 	Token string

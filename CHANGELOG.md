@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/call_link — refused joins carry the nack code — `implemented`
+
+- A `link_join` ack with an `error` attribute now returns `CallLinkError{Code}` instead of a parse error, so apps can show WA Web's messages for 404, 427, 428 and 503 (`WAWebVoipNackHandlers`). Signaling test passes; NOT VALIDATED live.
+
 ### engine — offer goes out without enc when sealing the call key fails — `implemented`
 
 - If encrypting the call key fails for any offered device, the offer is sent anyway with every `<enc>` removed (each `<to>` is kept), as WA Web's `encryptMsgCallKey` does. Each device answers with an enc reject and gets the key in the resent offer. Before, one bad session failed the whole call. The device identity is left out with the encs. Unit tests pass; NOT VALIDATED live.

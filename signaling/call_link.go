@@ -251,6 +251,10 @@ func ParseCallLinkJoinAck(node *waBinary.Node) (*CallLinkJoin, error) {
 	if err := validateCallLinkAckEnvelope(node, "link_join"); err != nil {
 		return nil, err
 	}
+	// Source of truth: WA Web WAWebVoipNackHandlers handleCallLinkNacked (bundle 2026-11-10): the nack code picks the message shown.
+	if code := node.AttrGetter().OptionalString("error"); code != "" {
+		return nil, &CallLinkError{Code: code}
+	}
 	var result CallLinkJoin
 	waitingNode, hasWaiting := node.GetOptionalChildByTag("waiting_room")
 	if hasWaiting {
@@ -369,6 +373,17 @@ func parseWaitingRoomNode(node *waBinary.Node) (*WaitingRoom, error) {
 		room.Users = append(room.Users, user)
 	}
 	return room, nil
+}
+
+// CallLinkError is the server refusing a call link join, with its nack code
+// (404 no such link, 427 app too old, 428 call full, 503 unavailable).
+type CallLinkError struct {
+	Code string
+}
+
+func (e *CallLinkError) Error() string {
+	// Source of truth: WA Web WAWebVoipNackHandlers handleCallLinkNacked (bundle 2026-11-10).
+	return "signaling: call link join refused with error " + e.Code
 }
 
 func validateCallLinkAckEnvelope(node *waBinary.Node, expectedType string) error {
