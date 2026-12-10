@@ -666,7 +666,7 @@ func (e *engine) startWaitingRoomHeartbeat(callID string) {
 	creator := m.creator
 	e.mu.Unlock()
 	go func() {
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(callHeartbeatInterval)
 		defer ticker.Stop()
 		for {
 			select {

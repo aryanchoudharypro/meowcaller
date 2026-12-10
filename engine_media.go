@@ -129,8 +129,21 @@ func (e *engine) maybeStartMedia(callID string) {
 		defer clear(callKey)
 		if err := e.runMedia(mctx, callID, call, callKey, selfLID, peerLID, rd, inbound); err != nil {
 			e.c.log.Warn().Err(err).Str("call_id", callID).Msg("media ended")
+			e.endCallAfterMediaError(mctx, callID, m)
 		}
 	}()
+}
+
+// endCallAfterMediaError ends a call whose media loop stopped on its own, not
+// through a hangup, reject or terminate (those cancel ctx), and tells the
+// peer, which would otherwise show the call as reconnecting until its own
+// timeout. A call already ended or replaced under the same ID is left alone.
+func (e *engine) endCallAfterMediaError(ctx context.Context, callID string, m *engineCall) {
+	// Source of truth: https://github.com/purpshell/meowcaller/commit/f7da354f1d5dcb45a27491a2b44947edac338f6f
+	if ctx.Err() != nil || e.lookup(callID) != m {
+		return
+	}
+	e.endLostCall(callID)
 }
 
 // primaryGrace is how long media waits for the preferred relay once another

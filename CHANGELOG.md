@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — media that stops on its own ends the call — `implemented`
+
+- When the media loop returns an error that no hangup, reject or terminate caused (media startup failed after the relay connected, or the loop ended), the call is ended with `connection_lost` and the peer gets the `media_rx_timeout` terminate, as when reconnecting gives up. Before, the call stayed open with no media while the peer showed it reconnecting. A call already ended or replaced under the same ID is left alone. Unit tests pass; NOT VALIDATED live.
+- The waiting-room heartbeat now goes every 10 s, WA's `heartbeat_interval_s` default, instead of 15 s.
+
 ### engine — accept from a phone-number JID — `implemented`
 
 - When the callee's accept names its sender in another identity space than the devices we rang (a phone-number JID for a LID offer), no sibling device is sent `accepted_elsewhere`. Before, every rung device matched as a sibling, the answering one included, which could end the call it had just accepted (whatsapp-rust canonicalizes through the LID/PN alias before the same comparison). Unit test passes; NOT VALIDATED live.
