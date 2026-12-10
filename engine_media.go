@@ -1107,6 +1107,9 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		ch: ch, ssrc: videoSelfSsrc, callID: callID, keyframeRequired: true,
 		log: log, diag: e.c.diag,
 	}
+	if call != nil {
+		vsender.requestIDR = call.requestVideoKeyframe
+	}
 	// Dual stream: the screen layer gets its own pipeline and SRTCP session on
 	// its own SSRC, so the camera keeps streaming on the video one.
 	var ssender *videoSender
@@ -1129,6 +1132,9 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			pipe: txScreenPipe, stream: rtp.NewVideoRtpStream(screenSsrc, defaultVideoRtpStepSamples),
 			ch: ch, ssrc: screenSsrc, callID: callID, keyframeRequired: true,
 			log: log, diag: e.c.diag,
+		}
+		if call != nil {
+			ssender.requestIDR = call.requestScreenKeyframe
 		}
 	}
 	txAppDataPipe, err := NewMediaPipeline(callKey, selfLID, peerLID, appDataSelfSsrc, FrameSamples, WithLogger(log))
@@ -1689,17 +1695,11 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			}
 			keyframe := rtp.RtcpRequestsKeyframe(plain, videoSelfSsrc)
 			if keyframe {
-				vsender.requestKeyframe()
-				if call != nil {
-					call.requestVideoKeyframe()
-				}
+				vsender.peerRequestedKeyframe()
 				log.Debug().Uint32("video_ssrc", videoSelfSsrc).Bool("from_relay", relayKeying != "").Msg("peer requested a video keyframe")
 			}
 			if ssender != nil && rtp.RtcpRequestsKeyframe(plain, ssender.ssrc) {
-				ssender.requestKeyframe()
-				if call != nil {
-					call.requestScreenKeyframe()
-				}
+				ssender.peerRequestedKeyframe()
 				log.Debug().Uint32("screen_ssrc", ssender.ssrc).Bool("from_relay", relayKeying != "").Msg("peer requested a screen keyframe")
 			}
 			if seqs := feedback.Nacked[ssrc]; len(seqs) > 0 {
@@ -2139,8 +2139,10 @@ type videoSender struct {
 	active           bool
 	sendGated        bool
 	keyframeRequired bool
-	log              zerolog.Logger
-	diag             *diag.Recorder
+	// requestIDR asks the video source for a fresh IDR.
+	requestIDR func()
+	log        zerolog.Logger
+	diag       *diag.Recorder
 	// history holds the last packets sent, by sequence number, so a NACK can
 	// be answered with the identical protected packet.
 	history     [videoHistorySize][]byte
@@ -2157,6 +2159,17 @@ const videoHistorySize = 512
 // sender yields; a keyframe is otherwise one burst of dozens of packets that a
 // home uplink or the relay drops the tail of.
 const videoPaceBurst = 4
+
+// sendBacklog is a relay channel that reports how many bytes wait in its send
+// buffer.
+type sendBacklog interface {
+	BufferedAmount() uint64
+}
+
+// videoCongestionBufferedBytes is the relay send backlog past which an access
+// unit not yet started is dropped whole: the server's
+// voip_settings.vid_rc.sctp_buffer_high_threshold_bytes.
+const videoCongestionBufferedBytes = 15000
 
 // electedSender is a relay channel that can carry a packet over the relay the
 // peer elected only.
@@ -2368,6 +2381,21 @@ func (vs *videoSender) protectAccessUnitLocked(au []byte, duration time.Duration
 	return packets
 }
 
+// shedForCongestionLocked drops a whole access unit while the relay's send
+// buffer is past videoCongestionBufferedBytes; video then waits for an IDR,
+// which askIDR says to request (once per congestion, again if the dropped unit
+// was itself an IDR). An access unit already started is always finished.
+func (vs *videoSender) shedForCongestionLocked(au []byte) (askIDR, dropped bool) {
+	// Source of truth: https://github.com/purpshell/meowcaller/commit/84b78b67c882b06f0898121694950a8e104533c0
+	backlog, ok := vs.ch.(sendBacklog)
+	if !ok || !vs.active || vs.sendGated || backlog.BufferedAmount() <= videoCongestionBufferedBytes {
+		return false, false
+	}
+	askIDR = !vs.keyframeRequired || rtp.AUHasIDR(au)
+	vs.keyframeRequired = true
+	return askIDR, true
+}
+
 func (vs *videoSender) enable(sendGated bool) {
 	vs.mu.Lock()
 	needsRecovery := !vs.active || (vs.sendGated && !sendGated)
@@ -2385,10 +2413,14 @@ func (vs *videoSender) disable() {
 	vs.mu.Unlock()
 }
 
-func (vs *videoSender) requestKeyframe() {
-	vs.mu.Lock()
-	vs.keyframeRequired = true
-	vs.mu.Unlock()
+// peerRequestedKeyframe passes a peer's PLI/FIR on to the source without
+// gating our own stream on it: phones ask several times a minute on a clean
+// path, and dropping every delta until the next IDR froze our video each time.
+func (vs *videoSender) peerRequestedKeyframe() {
+	// Source of truth: https://github.com/purpshell/meowcaller/commit/1d179bc7bcae33246a74bd25d0ada7646cfd3ed2
+	if vs != nil && vs.requestIDR != nil {
+		vs.requestIDR()
+	}
 }
 
 // send fragments one Annex-B access unit into PT-97 RTP packets (marker on the last) and
@@ -2405,6 +2437,17 @@ func (vs *videoSender) send(au []byte, duration time.Duration) {
 	vs.mu.Lock()
 	if vs.ch == nil {
 		vs.mu.Unlock()
+		return
+	}
+	if askIDR, dropped := vs.shedForCongestionLocked(au); dropped {
+		vs.mu.Unlock()
+		if askIDR {
+			vs.log.Debug().Uint32("ssrc", vs.ssrc).Int("access_unit_bytes", len(au)).
+				Msg("relay send buffer congested; dropped video access unit and asked for an IDR")
+			if vs.requestIDR != nil {
+				vs.requestIDR()
+			}
+		}
 		return
 	}
 	packets := vs.protectAccessUnitLocked(au, duration)

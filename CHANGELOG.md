@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — video sender keeps sending deltas after a PLI and sheds frames when the relay is congested — `implemented`
+
+- A peer PLI/FIR now only asks our video source for an IDR (OnVideoKeyframeRequest / OnScreenKeyframeRequest). It no longer drops every delta until that IDR arrives: phones send PLIs several times a minute on a clean path, so our video froze for up to a GOP each time. The gate stays for breaks on our side (video start, leaving the upgrade gate). Unit test passes; NOT VALIDATED live.
+- While the relay channel's send buffer holds more than 15000 bytes (the server's `voip_settings.vid_rc.sctp_buffer_high_threshold_bytes`), a video access unit not yet started is dropped whole, the sender waits for an IDR and asks the source for one once per congestion. With the fanout, the elected relay's backlog counts, or the smallest when none is elected. Unit test passes; NOT VALIDATED live.
+
 ### relay/engine — unordered relay media channel like WA Web — `implemented`
 
 - The 1:1 relay DataChannel now opens unordered with no retransmissions, as WA Web does (`WAWebVoipRelayConnectionUtils`: `{negotiated: true, id: 0, ordered: false, maxRetransmits: 0}`). It used to be pion's default, reliable and ordered, so one lost packet held up all media behind it while SCTP retransmitted. The reliability is set on the SCTP stream before the channel is made, since pion only commits the channel type after a DCEP ACK a pre-negotiated channel never gets. `RelayMediaChannel.BufferedAmount` exposes the send backlog. Unit test passes; NOT VALIDATED live.

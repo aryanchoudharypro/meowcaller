@@ -144,6 +144,40 @@ func (f *relayFanout) Send(data []byte) (int, error) {
 	return len(data), nil
 }
 
+// BufferedAmount is the send backlog of the relay SendElected would use now:
+// the elected relay's, or the smallest of all relays' when none is elected, so
+// one dead backup relay can't hold video back while another carries it.
+func (f *relayFanout) BufferedAmount() uint64 {
+	// Source of truth: https://github.com/purpshell/meowcaller/commit/84b78b67c882b06f0898121694950a8e104533c0
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return 0
+	}
+	chans := f.chans
+	f.mu.Unlock()
+	if len(chans) == 0 {
+		return 0
+	}
+	now := time.Now()
+	best, bestAt := -1, time.Time{}
+	f.rxMu.Lock()
+	for i, ch := range chans {
+		if at, ok := f.lastMediaAt[ch]; ok && now.Sub(at) <= electedRelayFreshness && at.After(bestAt) {
+			best, bestAt = i, at
+		}
+	}
+	f.rxMu.Unlock()
+	if best >= 0 {
+		return chans[best].BufferedAmount()
+	}
+	least := chans[0].BufferedAmount()
+	for _, ch := range chans[1:] {
+		least = min(least, ch.BufferedAmount())
+	}
+	return least
+}
+
 // electedRelayFreshness is how recently a relay must have delivered the peer's
 // media to count as the relay the peer elected.
 const electedRelayFreshness = 2 * time.Second
