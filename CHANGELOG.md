@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — offers queued 30 s or more are not rung — `implemented`
+
+- The whatsmeow fork's `OfferExpired` now follows WA Web's `isFreshIncomingOffer`: an offer whose `<call>` `e` (seconds queued) is 30 or more is not rung and is logged as missed, direct or group. The wasm's 90 s / 45 s expiry sits behind that JS gate and was never reached on WA Web. An `e` shaped like a Unix timestamp never counts as an age. Needs whatsmeow fork ce807e1.
+
 ### engine — media that stops on its own ends the call — `implemented`
 
 - When the media loop returns an error that no hangup, reject or terminate caused (media startup failed after the relay connected, or the loop ended), the call is ended with `connection_lost` and the peer gets the `media_rx_timeout` terminate, as when reconnecting gives up. Before, the call stayed open with no media while the peer showed it reconnecting. A call already ended or replaced under the same ID is left alone. Unit tests pass; NOT VALIDATED live.
