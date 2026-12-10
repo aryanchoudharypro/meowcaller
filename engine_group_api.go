@@ -239,7 +239,7 @@ func (e *engine) discoverTargetDevices(ctx context.Context, target types.JID) ([
 	if err != nil {
 		return nil, fmt.Errorf("meowcaller: call invite device discovery: %w", err)
 	}
-	devices = dropHostedDevices(devices)
+	devices = capCallDevices(dropHostedDevices(devices), e.c.log)
 	if len(devices) == 0 {
 		return nil, fmt.Errorf("meowcaller: call invite target %s has no devices", target)
 	}

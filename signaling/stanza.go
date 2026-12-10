@@ -96,10 +96,13 @@ func BuildOffer(p *OfferParams, log ...zerolog.Logger) waBinary.Node {
 		lg.Trace().Int("device_keys", len(p.DeviceKeys)).Msg("offer: multi-device, using destination")
 		tos := make([]waBinary.Node, len(p.DeviceKeys))
 		for i, dk := range p.DeviceKeys {
-			tos[i] = waBinary.Node{Tag: "to", Attrs: waBinary.Attrs{"jid": dk.DeviceJid}, Content: []waBinary.Node{encNode(dk)}}
+			tos[i] = waBinary.Node{Tag: "to", Attrs: waBinary.Attrs{"jid": dk.DeviceJid}}
+			if dk.Ciphertext != nil {
+				tos[i].Content = []waBinary.Node{encNode(dk)}
+			}
 		}
 		children = append(children, waBinary.Node{Tag: "destination", Content: tos})
-	} else if len(p.DeviceKeys) == 1 {
+	} else if len(p.DeviceKeys) == 1 && p.DeviceKeys[0].Ciphertext != nil {
 		lg.Trace().Msg("offer: single device, using inline enc")
 		children = append(children, encNode(p.DeviceKeys[0]))
 	}

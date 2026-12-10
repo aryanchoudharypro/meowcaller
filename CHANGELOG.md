@@ -7,6 +7,14 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — offer goes out without enc when sealing the call key fails — `implemented`
+
+- If encrypting the call key fails for any offered device, the offer is sent anyway with every `<enc>` removed (each `<to>` is kept), as WA Web's `encryptMsgCallKey` does. Each device answers with an enc reject and gets the key in the resent offer. Before, one bad session failed the whole call. The device identity is left out with the encs. Unit tests pass; NOT VALIDATED live.
+
+### engine — peers with more than 5 devices ring on primaries only — `implemented`
+
+- A 1:1 call and an Add participant invite now leave a peer's companion devices out when it has more than five, as WA Web's `WAWebVoipStartCall` does (`pe=5`, "too many devices, removing companions"). Unit test passes; NOT VALIDATED live.
+
 ### engine — offers queued 30 s or more are not rung — `implemented`
 
 - The whatsmeow fork's `OfferExpired` now follows WA Web's `isFreshIncomingOffer`: an offer whose `<call>` `e` (seconds queued) is 30 or more is not rung and is logged as missed, direct or group. The wasm's 90 s / 45 s expiry sits behind that JS gate and was never reached on WA Web. An `e` shaped like a Unix timestamp never counts as an age. Needs whatsmeow fork ce807e1.

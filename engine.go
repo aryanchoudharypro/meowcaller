@@ -645,6 +645,7 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 	if err != nil {
 		return nil, fmt.Errorf("device discovery: %w", err)
 	}
+	devices = capCallDevices(devices, e.c.log)
 	if len(devices) == 0 {
 		return nil, fmt.Errorf("peer %s has no devices (unreachable / not on WhatsApp)", peerLID)
 	}
@@ -653,16 +654,7 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 	if _, err := rand.Read(callKey[:]); err != nil {
 		return nil, err
 	}
-	deviceKeys := make([]signaling.OfferDeviceKey, 0, len(devices))
-	needIdentity := false
-	for _, dev := range devices {
-		ct, encType, ni, err := encryptCallKeyForDevice(ctx, cli, dev, callKey[:])
-		if err != nil {
-			return nil, fmt.Errorf("encrypt callKey for %s: %w", dev, err)
-		}
-		needIdentity = needIdentity || ni
-		deviceKeys = append(deviceKeys, signaling.OfferDeviceKey{DeviceJid: dev, Ciphertext: ct, EncType: encType})
-	}
+	deviceKeys, needIdentity := e.sealOfferCallKey(ctx, devices, callKey[:])
 
 	// pkmsg offers must carry our signed device identity so the peer can verify the new
 	// session; the server drops the offer (no ack) otherwise.
