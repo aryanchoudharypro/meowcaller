@@ -128,6 +128,16 @@ func (c *RelayMediaChannel) Send(data []byte) (int, error) {
 	return n, nil
 }
 
+// BufferedAmount is how many bytes wait in the DataChannel's send buffer; a
+// plain UDP channel has none.
+func (c *RelayMediaChannel) BufferedAmount() uint64 {
+	// Source of truth: https://github.com/purpshell/meowcaller/commit/84b78b67c882b06f0898121694950a8e104533c0
+	if c == nil || c.raw || c.dc == nil {
+		return 0
+	}
+	return c.dc.BufferedAmount()
+}
+
 // Recv reads one DataChannel message into buf, returning its length.
 func (c *RelayMediaChannel) Recv(buf []byte) (int, error) {
 	// NOT VALIDATED: no vector exists for the live transport; exercised only against a real relay.
@@ -200,11 +210,14 @@ func ConnectRelayMedia(relayAddr *net.UDPAddr, opts ...Option) (*RelayMediaChann
 
 	// 4. Pre-negotiated DataChannel id=0. LoggerFactory is required: datachannel
 	// does not default it and dereferences it on construction.
-	dc, err := datachannel.Dial(assoc, 0, &datachannel.Config{
-		Negotiated:    true,
-		Label:         DataChannelLabel,
-		LoggerFactory: logging.NewDefaultLoggerFactory(),
-	})
+	// datachannel.Dial applies the channel type only after a DCEP ACK, which a
+	// pre-negotiated channel never gets, so the stream's reliability is set here.
+	stream, err := assoc.OpenStream(0, sctp.PayloadTypeWebRTCBinary)
+	if err != nil {
+		return fail(fmt.Errorf("datachannel open stream: %w", err))
+	}
+	applyMediaReliability(stream)
+	dc, err := datachannel.Client(stream, mediaDataChannelConfig())
 	if err != nil {
 		return fail(fmt.Errorf("datachannel dial: %w", err))
 	}
@@ -244,4 +257,30 @@ func ConnectRelayUDP(relayAddr *net.UDPAddr, opts ...Option) (*RelayMediaChannel
 	}
 	lg.Debug().Str("relay_addr", relayAddr.String()).Str("local_addr", udp.LocalAddr().String()).Msg("relay plain udp channel bound")
 	return &RelayMediaChannel{udp: udp, log: lg, raw: true, relayAddr: relayAddr}, nil
+}
+
+// mediaDataChannelConfig is the relay media DataChannel: pre-negotiated id 0,
+// unordered, with no retransmissions, so a lost or late packet never holds up
+// the ones behind it.
+func mediaDataChannelConfig() *datachannel.Config {
+	// Source of truth: WA Web WAWebVoipRelayConnectionUtils {negotiated: true, id: 0, ordered: false, maxRetransmits: 0}
+	return &datachannel.Config{
+		ChannelType:          datachannel.ChannelTypePartialReliableRexmitUnordered,
+		ReliabilityParameter: 0,
+		Negotiated:           true,
+		Label:                DataChannelLabel,
+		LoggerFactory:        logging.NewDefaultLoggerFactory(),
+	}
+}
+
+// reliabilitySetter is the part of *sctp.Stream that sets its delivery mode.
+type reliabilitySetter interface {
+	SetReliabilityParams(unordered bool, relType byte, relVal uint32)
+}
+
+// applyMediaReliability makes a media stream unordered with zero
+// retransmissions, matching mediaDataChannelConfig.
+func applyMediaReliability(s reliabilitySetter) {
+	// Source of truth: WA Web WAWebVoipRelayConnectionUtils {negotiated: true, id: 0, ordered: false, maxRetransmits: 0}
+	s.SetReliabilityParams(true, sctp.ReliabilityTypeRexmit, 0)
 }

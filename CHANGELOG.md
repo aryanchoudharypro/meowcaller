@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### relay/engine — unordered relay media channel like WA Web — `implemented`
+
+- The 1:1 relay DataChannel now opens unordered with no retransmissions, as WA Web does (`WAWebVoipRelayConnectionUtils`: `{negotiated: true, id: 0, ordered: false, maxRetransmits: 0}`). It used to be pion's default, reliable and ordered, so one lost packet held up all media behind it while SCTP retransmitted. The reliability is set on the SCTP stream before the channel is made, since pion only commits the channel type after a DCEP ACK a pre-negotiated channel never gets. `RelayMediaChannel.BufferedAmount` exposes the send backlog. Unit test passes; NOT VALIDATED live.
+- Audio RTP older than (or equal to) the newest decoded packet of its stream is dropped before decoding, so a reordered packet never runs the decoder backwards. A packet more than 256 behind is taken as a restarted stream. Unit test passes; NOT VALIDATED live.
+
 ### engine — joining a group call already going on opens with a lobby — `implemented`
 
 - JoinOngoingCall now sends `<lobby call-id call-creator/>` to the call first, as WA's engine does for a join (`join_ongoing_call_internal` builds an offer_for_join; `handle_offer` sends `make_and_send_lobby_msg` for it), waits up to 3 s for the server's lobby ack (its group_info roster is applied like an offer ack's), then sends the accept as before. A refused or unanswered lobby still goes on to the accept. Unit test passes; NOT VALIDATED live.

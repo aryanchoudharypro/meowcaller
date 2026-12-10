@@ -1343,6 +1343,8 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	mediaStart := time.Now()
 	monoMs := func() uint64 { return uint64(time.Since(mediaStart).Milliseconds()) }
 	audioLatest := make(map[uint32]uint32)
+	lateAudio := newLateAudioFilter()
+	var lateAudioDropped uint64
 
 	// playDecodedAudio takes one decoded audio packet, from its own RTP packet or carried inside
 	// a video one, into the call's counters and its playout.
@@ -1950,6 +1952,14 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		if call != nil {
 			call.health.onRTP(time.Now())
 		}
+		if lateAudio.late(vh.Ssrc, vh.SequenceNumber) {
+			if lateAudioDropped++; lateAudioDropped == 1 || lateAudioDropped%500 == 0 {
+				log.Debug().Uint32("ssrc", vh.Ssrc).Uint16("seq", vh.SequenceNumber).Uint64("dropped", lateAudioDropped).
+					Msg("dropping late or duplicate audio RTP")
+			}
+			e.c.diag.Emit("rtp", map[string]any{"event": "late_dropped", "ssrc": vh.Ssrc, "seq": vh.SequenceNumber})
+			continue
+		}
 		audio, ok := audioReceivers.DecodeAudio(pkt)
 		if !ok {
 			if call != nil {
@@ -1961,6 +1971,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			e.c.diag.Emit("srtp", map[string]any{"event": "unprotect_failed", "ssrc": vh.Ssrc, "bytes": n})
 			continue
 		}
+		lateAudio.accept(vh.Ssrc, vh.SequenceNumber)
 		playDecodedAudio(vh, audio)
 	}
 }
