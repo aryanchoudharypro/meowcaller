@@ -1478,7 +1478,12 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 			current.peerLID = answeringPeer
 			rekeyPeer = current.rekeyPeer
 		}
-		if !current.notifiedOtherDevices && !ev.From.IsEmpty() && len(current.offeredDevices) > 0 {
+		// An accept named in another identity space than the devices we rang (a
+		// phone-number JID for a LID offer) can't be told apart from its
+		// siblings, so none are dismissed: that would end the answering device.
+		if !current.notifiedOtherDevices && !ev.From.IsEmpty() && len(current.offeredDevices) > 0 &&
+			sharesUserWithAny(current.offeredDevices, ev.From) {
+			// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/694e8185d12493f7f3d5f09082e647da8b0f91ec/src/voip/direct_ingress.rs#L484-L497
 			for _, dev := range current.offeredDevices {
 				if dev != ev.From {
 					terminateOthers = append(terminateOthers, dev)
@@ -1643,6 +1648,16 @@ func rejectSpeaksForOneDevice(device types.JID, reason string) bool {
 		return true
 	}
 	return reason != "" && device.Device != 0
+}
+
+// sharesUserWithAny reports whether jid has the user and server of any device.
+func sharesUserWithAny(devices []types.JID, jid types.JID) bool {
+	for _, dev := range devices {
+		if dev.User == jid.User && dev.Server == jid.Server {
+			return true
+		}
+	}
+	return false
 }
 
 // rlProbe is one relay candidate from a relaylatency probe.

@@ -254,3 +254,32 @@ func TestOfferAckSendsCallerRelayLatency(t *testing.T) {
 		t.Fatalf("relaylatency children = %#v, want te + destination", dest)
 	}
 }
+
+func TestAcceptFromUnknownIdentityDismissesNoDevice(t *testing.T) {
+	first := peerJID()
+	first.Device = 14
+	second := peerJID()
+	second.Device = 15
+	eng, _ := testEngineWithOutgoingCallToDevices([]types.JID{first, second})
+
+	var mu sync.Mutex
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		mu.Lock()
+		if !isCallAction(node, "transport") {
+			sent = append(sent, node)
+		}
+		mu.Unlock()
+		return nil
+	}
+	phoneNumber := types.NewADJID("15550001111", 0, 14)
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: "CID", From: phoneNumber},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sent) != 0 {
+		t.Fatalf("sent %d call nodes, want none: the answering device can't be told apart", len(sent))
+	}
+}

@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — accept from a phone-number JID — `implemented`
+
+- When the callee's accept names its sender in another identity space than the devices we rang (a phone-number JID for a LID offer), no sibling device is sent `accepted_elsewhere`. Before, every rung device matched as a sibling, the answering one included, which could end the call it had just accepted (whatsapp-rust canonicalizes through the LID/PN alias before the same comparison). Unit test passes; NOT VALIDATED live.
+
 ### signaling/group — video group calls accepted with video — `implemented`
 
 - Answering a group call, re-sending that accept, and joining an ongoing call now put the `<video>` child in the accept when the call is a video call. It was always audio-only; against real devices the server ends an audio-only join of a video call about 0.4 s later (whatsapp-rust `build_active_group_accept` takes the same video flag). Signaling test checks both shapes; NOT VALIDATED live.
