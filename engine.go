@@ -1085,9 +1085,9 @@ func (e *engine) answer(c *Call) error {
 	}
 	if m.group {
 		e.mu.Lock()
-		creator := m.creator
+		creator, video := m.creator, m.localVideo || m.remoteVideo
 		e.mu.Unlock()
-		if err := e.sendGroupAccept(c.id, creator); err != nil {
+		if err := e.sendGroupAccept(c.id, creator, video); err != nil {
 			return err
 		}
 		c.setPhase(CallPhaseConnecting)
@@ -1113,9 +1113,9 @@ func (e *engine) answer(c *Call) error {
 }
 
 // sendGroupAccept sends the immediate acceptance of an active-call invite to the call.
-func (e *engine) sendGroupAccept(callID string, creator types.JID) error {
+func (e *engine) sendGroupAccept(callID string, creator types.JID, video bool) error {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/676ebee3eca513b5348fab36cae5c560cc791238/datasheets/voip-group-invite-accept.md#L26-L45
-	accept, err := signaling.BuildActiveGroupAccept(callID, creator, e.nextCallNodeID())
+	accept, err := signaling.BuildActiveGroupAccept(callID, creator, e.nextCallNodeID(), video)
 	if err != nil {
 		return err
 	}

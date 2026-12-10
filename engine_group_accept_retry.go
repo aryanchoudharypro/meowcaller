@@ -24,7 +24,7 @@ func (e *engine) retryGroupAccept(callID string, roster groupCallUpdate) {
 	}
 	m.acceptRetries++
 	attempt := m.acceptRetries
-	creator := m.creator
+	creator, video := m.creator, m.localVideo || m.remoteVideo
 	e.mu.Unlock()
 
 	e.c.log.Debug().
@@ -32,7 +32,7 @@ func (e *engine) retryGroupAccept(callID string, roster groupCallUpdate) {
 		Uint32("transaction_id", roster.TransactionID).
 		Int("attempt", attempt).
 		Msg("roster does not list us as connected after answering; sending accept again")
-	if err := e.sendGroupAccept(callID, creator); err != nil {
+	if err := e.sendGroupAccept(callID, creator, video); err != nil {
 		e.c.log.Warn().Err(err).Str("call_id", callID).Msg("send accept again failed")
 	}
 }

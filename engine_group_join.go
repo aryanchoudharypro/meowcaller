@@ -102,7 +102,7 @@ func (e *engine) joinOngoingCall(ctx context.Context, callID string, video bool)
 	}
 
 	e.sendJoinLobby(ctx, callID, joinable.Creator)
-	accept, err := signaling.BuildActiveGroupAccept(callID, joinable.Creator, e.nextCallNodeID())
+	accept, err := signaling.BuildActiveGroupAccept(callID, joinable.Creator, e.nextCallNodeID(), video || joinable.Video)
 	if err == nil {
 		err = e.transmitCallNode(ctx, accept)
 	}

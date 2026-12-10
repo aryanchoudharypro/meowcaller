@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/group — video group calls accepted with video — `implemented`
+
+- Answering a group call, re-sending that accept, and joining an ongoing call now put the `<video>` child in the accept when the call is a video call. It was always audio-only; against real devices the server ends an audio-only join of a video call about 0.4 s later (whatsapp-rust `build_active_group_accept` takes the same video flag). Signaling test checks both shapes; NOT VALIDATED live.
+
 ### engine — video sender keeps sending deltas after a PLI and sheds frames when the relay is congested — `implemented`
 
 - A peer PLI/FIR now only asks our video source for an IDR (OnVideoKeyframeRequest / OnScreenKeyframeRequest). It no longer drops every delta until that IDR arrives: phones send PLIs several times a minute on a clean path, so our video froze for up to a GOP each time. The gate stays for breaks on our side (video start, leaving the upgrade gate). Unit test passes; NOT VALIDATED live.
