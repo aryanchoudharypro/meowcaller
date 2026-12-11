@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling — rejects carry count="0" — `implemented`
+
+- `BuildReject` and `BuildRejectWithReason` now write `count="0"` on every `<reject>`, as WA Web's `serialize_reject` (wasm func 12330) does; it writes the enc retry count unconditionally and only an enc reject (sent by the whatsmeow fork) counts above 0. Unit tests pass; NOT VALIDATED live.
+
 ### signaling/call_link — refused joins carry the nack code — `implemented`
 
 - A `link_join` ack with an `error` attribute now returns `CallLinkError{Code}` instead of a parse error, so apps can show WA Web's messages for 404, 427, 428 and 503 (`WAWebVoipNackHandlers`). Signaling test passes; NOT VALIDATED live.

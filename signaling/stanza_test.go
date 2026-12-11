@@ -214,3 +214,21 @@ func TestTerminateWithTargets(t *testing.T) {
 		t.Error("destination missing")
 	}
 }
+
+func TestBuildRejectAlwaysCarriesCount(t *testing.T) {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj serialize_reject (func 12330) writes "count" on every reject.
+	for _, reason := range []string{"", RejectReasonBusy} {
+		node := BuildRejectWithReason("CID", peerJID(), creatorJID(), reason)
+		action := contentNodes(t, node)[0]
+		if action.Tag != "reject" || action.Attrs["count"] != "0" {
+			t.Fatalf("reason %q: reject = %v, want count=0", reason, action.Attrs)
+		}
+		if _, ok := action.GetOptionalChildByTag("registration"); ok {
+			t.Fatalf("reason %q: non-enc reject carries <registration>", reason)
+		}
+	}
+	plain := contentNodes(t, BuildReject("CID", peerJID(), creatorJID()))[0]
+	if plain.Attrs["count"] != "0" {
+		t.Fatalf("plain reject = %v, want count=0", plain.Attrs)
+	}
+}

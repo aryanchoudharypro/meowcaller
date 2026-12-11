@@ -384,16 +384,18 @@ func BuildReject(callID string, to, callCreator types.JID, log ...zerolog.Logger
 	return BuildRejectWithReason(callID, to, callCreator, "", log...)
 }
 
-// BuildRejectWithReason builds <reject call-id call-creator reason>, leaving
-// reason out when it is empty.
+// BuildRejectWithReason builds <reject call-id call-creator count="0" reason>,
+// leaving reason out when it is empty. count is the enc retry count, which WA
+// writes on every reject; only an enc reject (sent by the whatsmeow fork) ever
+// carries more than 0.
 func BuildRejectWithReason(callID string, to, callCreator types.JID, reason string, log ...zerolog.Logger) waBinary.Node {
-	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/wacore/src/voip/stanza.rs#L306-L316
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj serialize_reject (func 12330, basic.cc): populate_common_call_attr, "count" always written as an int, "reason" only when set, <registration> only for reason "enc".
 	lg := pickLog(log)
 	lg.Debug().
 		Str("call_id", callID).
 		Str("reason", reason).
 		Msg("building reject stanza")
-	action := waBinary.Node{Tag: "reject", Attrs: waBinary.Attrs{"call-id": callID, "call-creator": callCreator}}
+	action := waBinary.Node{Tag: "reject", Attrs: waBinary.Attrs{"call-id": callID, "call-creator": callCreator, "count": "0"}}
 	if reason != "" {
 		action.Attrs["reason"] = reason
 	}
