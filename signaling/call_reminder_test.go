@@ -28,6 +28,26 @@ func TestBuildDuration(t *testing.T) {
 	if n.Attrs["to"] != types.NewJID("", "call") || d.Tag != "duration" || d.Attrs["audio_duration"] != "65" || d.Attrs["type"] != "1x1" {
 		t.Fatalf("unexpected %v", n)
 	}
+	if _, ok := d.Attrs["video_duration"]; ok {
+		t.Fatalf("video_duration written for 0 s: %v", d.Attrs)
+	}
+}
+
+func TestBuildDurationLeavesOutZeroDurations(t *testing.T) {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj serialize_duration (func 12416) writes audio_duration and video_duration only when above 0.
+	creator := types.NewJID("1", types.HiddenUserServer)
+	n := BuildDuration(&DurationParams{CallID: "C1", CallCreator: creator, Peer: creator, Type: "1x1"}, "r1")
+	d := n.GetChildren()[0]
+	for _, k := range []string{"audio_duration", "video_duration"} {
+		if _, ok := d.Attrs[k]; ok {
+			t.Fatalf("%s written for 0 s: %v", k, d.Attrs)
+		}
+	}
+	n = BuildDuration(&DurationParams{CallID: "C1", CallCreator: creator, Type: "1x1", AudioSeconds: 40, VideoSeconds: 12}, "r1")
+	d = n.GetChildren()[0]
+	if d.Attrs["audio_duration"] != "40" || d.Attrs["video_duration"] != "12" {
+		t.Fatalf("durations = %v, want 40 and 12", d.Attrs)
+	}
 }
 
 func TestBuildCancelOffer(t *testing.T) {

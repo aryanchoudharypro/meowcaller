@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling/call_duration — zero durations left out — `implemented`
+
+- `BuildDuration` now leaves `audio_duration` or `video_duration` out when it is 0, as WA Web's `serialize_duration` (wasm func 12416) does through its only-if-positive helper (func 12333). A voice call no longer reports `video_duration="0"`. Unit tests pass; NOT VALIDATED live.
+
 ### signaling — rejects carry count="0" — `implemented`
 
 - `BuildReject` and `BuildRejectWithReason` now write `count="0"` on every `<reject>`, as WA Web's `serialize_reject` (wasm func 12330) does; it writes the enc retry count unconditionally and only an enc reject (sent by the whatsmeow fork) counts above 0. Unit tests pass; NOT VALIDATED live.

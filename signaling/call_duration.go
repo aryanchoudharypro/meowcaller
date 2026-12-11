@@ -21,10 +21,13 @@ type DurationParams struct {
 // when a connected call ends.
 func BuildDuration(p *DurationParams, requestID string) waBinary.Node {
 	// Source of truth: wasm serialize_duration (func 14127, stats.cc) and make_and_send_duration_msg (func 12623, call_signaling_sender.cc): target "call", type 1x1/genai, peer, audio_duration, video_duration.
-	attrs := waBinary.Attrs{
-		"call-id": p.CallID, "call-creator": p.CallCreator, "type": p.Type,
-		"audio_duration": strconv.FormatUint(uint64(p.AudioSeconds), 10),
-		"video_duration": strconv.FormatUint(uint64(p.VideoSeconds), 10),
+	// serialize_duration (func 12416 in build rEjXwUYzMaj) writes each duration through the helper that skips a value of 0 (func 12333).
+	attrs := waBinary.Attrs{"call-id": p.CallID, "call-creator": p.CallCreator, "type": p.Type}
+	if p.AudioSeconds > 0 {
+		attrs["audio_duration"] = strconv.FormatUint(uint64(p.AudioSeconds), 10)
+	}
+	if p.VideoSeconds > 0 {
+		attrs["video_duration"] = strconv.FormatUint(uint64(p.VideoSeconds), 10)
 	}
 	if !p.Peer.IsEmpty() {
 		attrs["peer"] = p.Peer
