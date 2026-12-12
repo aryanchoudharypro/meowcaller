@@ -7,6 +7,18 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — ask for lost audio and video again, keyframe on a freeze — `implemented`
+
+- Gaps in the peer's audio and camera streams of a 1:1 call are asked for again with RTCP generic NACKs (e2e SRTCP, like our PLI), as WA's engine does under `enable_hbh_nack_audio` / `enable_hbh_nack_video`: first after a short reorder wait (20 ms audio, 10 ms video), then every 100 ms, at most 3 (audio) or 2 (video) times, at most `options.audio_nack_max_seq_req` (10) per request, and not past `rc.audio_nack_max_jb_delay` (700 ms) for audio. Audio is only asked for when the app takes Opus packets (`OpusPacketSink`): only its jitter buffer can play a late packet.
+- The late-audio filter no longer throws away a packet we were missing: on an Opus stream going to an `OpusPacketSink` it is opened without decoding (`LateOpusPacket`) and handed to the sink.
+- The camera stream waits 250 ms behind a gap instead of 100 ms while NACKs are on, so a resent packet can fill it.
+- A keyframe is asked for when the peer's camera still sends but no whole frame came for `vid_rc.pli_freeze_timeout` (2500 ms), as WA's `pli_freeze_timeout`.
+- New stats `AudioPacketsNacked`, `VideoPacketsNacked`, `AudioPacketsRecoveredLate`. Unit tests pass; NOT VALIDATED live (WA sends these hop by hop to the relay; ours go end to end, as our PLI does).
+
+### rtp — generic NACK builder — `implemented`
+
+- New `BuildGenericNACK` (PT 205 FMT 1, PID+BLP pairs); `ParseRtcpFeedback` now reads NACKs carrying WhatsApp's profile-extension bit in FMT; `InboundFec.HoldMs` overrides `FecHoldMs`. Round-trip test passes.
+
 ### engine — relay silence timeouts from the server — `implemented`
 
 - The call shows reconnecting after `options.relay_unresponsive_timeout` (4000 ms in live settings) of relay silence and ends `options.relay_unresponsive_reset_timeout` (7500 ms) after the last redial finds nothing, instead of a fixed 5 s for both; absent settings keep 5 s. As WA's `check_for_unresponsive_relay` (wasm func 11468) rebinds after the first and resets the relay after the second. `signaling.VoipSettings` also reads `vid_rc.pli_freeze_timeout` and the NACK settings for the next changes. Unit tests pass; NOT VALIDATED live.

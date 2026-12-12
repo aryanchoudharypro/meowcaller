@@ -34,6 +34,16 @@ const (
 	groupRegistryInstallMaxAttempts = 32
 	groupRegistryInstallBackoff     = 5 * time.Millisecond
 	videoPLIInterval                = 300 * time.Millisecond
+	// videoNackHold is how long the camera stream waits behind a gap while a
+	// NACK asks for the missing packet, instead of rtp.FecHoldMs.
+	videoNackHold = 250 * time.Millisecond
+	// cameraPausedAfter is how long without a camera packet the peer counts as
+	// not sending video: no freeze then, and a new start after it.
+	cameraPausedAfter = time.Second
+	// defaultPLIFreeze is vid_rc.pli_freeze_timeout as live settings carry it.
+	defaultPLIFreeze = 2500 * time.Millisecond
+	// nackTick is how often lost packets are checked for a NACK.
+	nackTick = 10 * time.Millisecond
 )
 
 type videoReceiveState struct {
@@ -1234,6 +1244,24 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	screenReceiveStates := make(map[screenStreamKey]*videoReceiveState)
 	appDataReceivers := make(map[*participantAudioReceiver]*appDataReceiver)
 	lastVideoPLI := make(map[uint32]time.Time)
+	// Lost audio and camera packets of a 1:1 call are asked for again with a
+	// NACK, as WA's engine does (enable_hbh_nack_audio/video). Only audio an
+	// OpusPacketSink plays can use a late packet; the MLow and in-loop Opus
+	// decoders here cannot go back.
+	// The camera's last packet and last whole frame, for WA's freeze keyframe
+	// request (vid_rc.pli_freeze_timeout), in UnixNano.
+	var lastCameraPacket, lastCameraFrame, cameraResumed, lastFreezePLI atomic.Int64
+	var lastCameraSSRC atomic.Uint32
+	audioNacks := newNackRequester(defaultAudioNackPolicy)
+	videoNacks := newNackRequester(defaultVideoNackPolicy)
+	opusPassthrough := func() bool {
+		if groupMode.Load() || groupMixing.Load() || call == nil || !call.peerSendsOpus.Load() {
+			return false
+		}
+		_, sink := callPlayerSink(call)
+		_, ok := sink.(OpusPacketSink)
+		return ok
+	}
 	var rosterGeneration uint64
 	hasRosterGeneration := false
 	var videoWirePacket, videoWireFrame, screenFrameIn uint64
@@ -1382,6 +1410,64 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	// WhatsApp associates the RTP streams with an SRTCP session. Periodic compound
 	// SR+SDES packets are required for the caller's video to start flowing to the
 	// answerer, and give the peer a target for PLI/FIR recovery feedback.
+	var nacksSent uint64
+	sendNACK := func(sender *mediaSrtcpSender, ssrc uint32, seqs []uint16, video bool) {
+		packet, err := sender.genericNACK(ssrc, seqs)
+		if err == nil {
+			_, err = ch.Send(packet)
+		}
+		if err != nil {
+			log.Debug().Err(err).Uint32("ssrc", ssrc).Bool("video", video).Msg("failed to send a NACK")
+			return
+		}
+		if video {
+			call.stats.videoNacked.Add(uint32(len(seqs)))
+		} else {
+			call.stats.audioNacked.Add(uint32(len(seqs)))
+		}
+		if nacksSent++; nacksSent == 1 || nacksSent%200 == 0 {
+			log.Debug().Uint32("ssrc", ssrc).Int("seqs", len(seqs)).Bool("video", video).Uint64("sent", nacksSent).Msg("asked for lost packets again")
+		}
+	}
+	go func() {
+		ticker := time.NewTicker(nackTick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				if call == nil || groupMode.Load() {
+					continue
+				}
+				audioNacks.setLimits(int(call.audioNackMaxSeqs.Load()), time.Duration(call.audioNackMaxAgeMs.Load())*time.Millisecond)
+				if !call.audioNackOff.Load() && opusPassthrough() {
+					for ssrc, seqs := range audioNacks.due(now) {
+						sendNACK(audioRtcp, ssrc, seqs, false)
+					}
+				}
+				if !call.videoNackOff.Load() {
+					for ssrc, seqs := range videoNacks.due(now) {
+						sendNACK(videoRtcp, ssrc, seqs, true)
+					}
+				}
+				if videoFrozen(now.UnixNano(), lastCameraPacket.Load(), lastCameraFrame.Load(), cameraResumed.Load(),
+					lastFreezePLI.Load(), call.pliFreezeTimeout()) {
+					lastFreezePLI.Store(now.UnixNano())
+					ssrc := lastCameraSSRC.Load()
+					packet, err := videoRtcp.pictureLossIndication(ssrc)
+					if err == nil {
+						_, err = ch.Send(packet)
+					}
+					if err != nil {
+						log.Debug().Err(err).Uint32("ssrc", ssrc).Msg("failed to ask for a keyframe after a video freeze")
+					} else {
+						log.Debug().Uint32("ssrc", ssrc).Msg("peer video froze; asked for a keyframe")
+					}
+				}
+			}
+		}
+	}()
 	go func() {
 		ticker := time.NewTicker(1500 * time.Millisecond)
 		defer ticker.Stop()
@@ -1604,6 +1690,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		if !ok {
 			return
 		}
+		audioNacks.received(header.Ssrc, header.SequenceNumber, time.Now())
 		if call != nil {
 			call.health.onRTP(time.Now())
 			call.stats.carriedAudio.Add(1)
@@ -1693,6 +1780,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 				}
 				return
 			}
+			lastCameraFrame.Store(time.Now().UnixNano())
 			deliveredParticipantFrame := false
 			if call != nil {
 				deliveredParticipantFrame = call.dispatchParticipantVideoFrame(ParticipantVideoFrame{
@@ -2082,7 +2170,20 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			}
 			if vh.Ssrc != videoState.ssrc {
 				videoState.fec.Reset()
+				videoNacks.forget(videoState.ssrc)
 				videoState.ssrc = vh.Ssrc
+			}
+			if call != nil && !call.videoNackOff.Load() {
+				videoState.fec.HoldMs = uint64(videoNackHold.Milliseconds())
+			} else {
+				videoState.fec.HoldMs = 0
+			}
+			videoNacks.received(vh.Ssrc, vh.SequenceNumber, time.Now())
+			nowNs := time.Now().UnixNano()
+			previous := lastCameraPacket.Swap(nowNs)
+			previousSSRC := lastCameraSSRC.Swap(vh.Ssrc)
+			if nowNs-previous > int64(cameraPausedAfter) || previousSSRC != vh.Ssrc {
+				cameraResumed.Store(nowNs)
 			}
 			headerLen, _ := rtp.RtpHeaderByteLength(pkt)
 			plain := make([]byte, 0, headerLen+len(media.Payload))
@@ -2107,6 +2208,24 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			call.health.onRTP(time.Now())
 		}
 		if lateAudio.late(vh.Ssrc, vh.SequenceNumber) {
+			// A packet we were missing, reordered or sent again on our NACK,
+			// still plays when the app's jitter buffer takes Opus packets.
+			if audioNacks.wasMissing(vh.Ssrc, vh.SequenceNumber) && opusPassthrough() {
+				if audio, ok := audioReceivers.LateOpusPacket(pkt); ok {
+					audioNacks.received(vh.Ssrc, vh.SequenceNumber, time.Now())
+					audioPlayoutMu.Lock()
+					if _, sink := callPlayerSink(call); sink != nil {
+						if opusSink, ok := sink.(OpusPacketSink); ok && !groupMixing.Load() {
+							if err := opusSink.WriteOpusPacket(audio.SSRC, audio.Sequence, audio.PacketTimestamp, audio.Packet); err != nil {
+								log.Warn().Err(err).Msg("failed to hand a late WhatsApp Opus packet to the sink")
+							}
+						}
+					}
+					audioPlayoutMu.Unlock()
+					call.stats.audioLateRecovered.Add(1)
+					continue
+				}
+			}
 			if lateAudioDropped++; lateAudioDropped == 1 || lateAudioDropped%500 == 0 {
 				log.Debug().Uint32("ssrc", vh.Ssrc).Uint16("seq", vh.SequenceNumber).Uint64("dropped", lateAudioDropped).
 					Msg("dropping late or duplicate audio RTP")
@@ -2126,6 +2245,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			continue
 		}
 		lateAudio.accept(vh.Ssrc, vh.SequenceNumber)
+		audioNacks.received(vh.Ssrc, vh.SequenceNumber, time.Now())
 		playDecodedAudio(vh, audio)
 	}
 }
@@ -2429,6 +2549,19 @@ func (s *mediaSrtcpSender) groupSenderReport(stats rtp.RtcpSenderStats, nowMs ui
 	return packet, err
 }
 
+// videoFrozen reports whether the peer's camera, still sending, has shown no
+// whole frame for the freeze timeout, counted from the last frame, the last
+// freeze request or the stream's (re)start, whichever is latest. Times are
+// UnixNano.
+func videoFrozen(now, lastPacket, lastFrame, resumed, lastRequest int64, timeout time.Duration) bool {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj p->strm_param.pli_freeze_timeout (func 14059; vid_rc.pli_freeze_timeout 2500 in live settings)
+	if lastPacket == 0 || now-lastPacket > int64(cameraPausedAfter) {
+		return false
+	}
+	since := max(lastFrame, lastRequest, resumed)
+	return now-since >= int64(timeout)
+}
+
 func shouldSendVideoPLI(lastSent map[uint32]time.Time, mediaSSRC uint32, now time.Time) bool {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/wacore/src/voip/e2e_srtp.rs#L34-L70
 	if lastSent == nil {
@@ -2439,6 +2572,18 @@ func shouldSendVideoPLI(lastSent map[uint32]time.Time, mediaSSRC uint32, now tim
 	}
 	lastSent[mediaSSRC] = now
 	return true
+}
+
+func (s *mediaSrtcpSender) genericNACK(mediaSSRC uint32, seqs []uint16) ([]byte, error) {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj pjmedia_rtcp_build_rtcp_nack (func 10974)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	plain := rtp.BuildGenericNACK(s.ssrc, mediaSSRC, seqs, s.profile)
+	packet, err := srtp.ProtectSrtcp(&s.keys, s.ssrc, s.index, plain)
+	if err == nil {
+		s.index++
+	}
+	return packet, err
 }
 
 func (s *mediaSrtcpSender) pictureLossIndication(mediaSSRC uint32) ([]byte, error) {

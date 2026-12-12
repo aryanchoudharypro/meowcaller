@@ -1021,6 +1021,41 @@ func (r *participantReceiveRegistry) DecodeAudio(packet []byte) (decodedParticip
 	return r.decodeAuthenticatedAudio(receiver, authenticatedHeader, payload), true
 }
 
+// LateOpusPacket opens a late audio packet of a stream settled as standard
+// Opus without decoding it, so it can go to an OpusPacketSink, whose jitter
+// buffer takes packets out of order: the decoder here would run backwards.
+func (r *participantReceiveRegistry) LateOpusPacket(packet []byte) (decodedParticipantAudio, bool) {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj audio NACK into the jitter buffer (p->audio_nack_max_jb_delay, func 1593/1605)
+	header, ok := rtp.ParseRtpHeader(packet)
+	if !ok {
+		return decodedParticipantAudio{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	receiver := r.bySSRC[header.Ssrc]
+	if receiver == nil {
+		return decodedParticipantAudio{}, false
+	}
+	receiver.mu.Lock()
+	defer receiver.mu.Unlock()
+	opus := receiver.codecProbe.opus || r.negotiatedOpus != nil && r.negotiatedOpus() && !receiver.codecProbe.looksMlow()
+	if !opus || header.PayloadType == rtp.RtpPayloadTypeMlow || header.PayloadType == rtp.RtpPayloadTypeMlowRed {
+		return decodedParticipantAudio{}, false
+	}
+	authenticated, payload, ok, _ := receiver.pipe.unprotectAudio(packet)
+	if !ok || len(payload) == 0 {
+		return decodedParticipantAudio{}, false
+	}
+	ts := receiver.rtpClock.place(authenticated.Timestamp)
+	return decodedParticipantAudio{
+		ParticipantID: receiver.participantID,
+		UserJID:       receiver.userJID, DeviceJID: receiver.deviceJID,
+		PID: receiver.pid, HasPID: receiver.hasPID, SSRC: authenticated.Ssrc,
+		Timestamp: ts, StandardOpus: true, StandardOpusSettled: true,
+		Packet: append([]byte(nil), payload...), Sequence: authenticated.SequenceNumber, PacketTimestamp: ts,
+	}, true
+}
+
 // DecodeCarriedAudio decodes a plain audio RTP packet that rode inside an authenticated video
 // or video-FEC packet, which is what protected it: it carries no SRTP of its own.
 func (r *participantReceiveRegistry) DecodeCarriedAudio(packet []byte) (decodedParticipantAudio, bool) {

@@ -1020,6 +1020,15 @@ func (c *Call) DTX() bool {
 }
 
 // maxAudioResends is how often one of our audio packets is sent again at most.
+// pliFreezeTimeout is how long the peer's video may show no picture before a
+// keyframe is asked for.
+func (c *Call) pliFreezeTimeout() time.Duration {
+	if c == nil || c.pliFreezeMs.Load() <= 0 {
+		return defaultPLIFreeze
+	}
+	return time.Duration(c.pliFreezeMs.Load()) * time.Millisecond
+}
+
 func (c *Call) maxAudioResends() int32 {
 	if c == nil {
 		return 0

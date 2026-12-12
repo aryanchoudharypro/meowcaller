@@ -42,6 +42,12 @@ type MediaStats struct {
 	AudioFramesSkippedDTX uint32
 	// AudioPacketsResent counts our audio packets sent again on a NACK.
 	AudioPacketsResent uint32
+	// AudioPacketsNacked and VideoPacketsNacked count the peer's lost packets
+	// we asked for again; AudioPacketsRecoveredLate counts audio packets that
+	// filled a gap late (reordered or sent again) and still played.
+	AudioPacketsNacked        uint32
+	VideoPacketsNacked        uint32
+	AudioPacketsRecoveredLate uint32
 	// PeerReportedLossPercent is how much of our outbound audio the peer's
 	// RTCP reports say never arrived (smoothed, 0-100). It is what a sender
 	// feeds its encoder's packet-loss setting, the way WhatsApp's own stack
@@ -120,6 +126,7 @@ type mediaStatsCounters struct {
 	carriedAudio, videoRepairs, videoRecovered, videoGapsSkipped               atomic.Uint32
 	videoPacketsSkipped, videoPacketsLate, videoParityMismatched               atomic.Uint32
 	videoRecoveredRejected, dtxSkipped, audioResent                            atomic.Uint32
+	audioNacked, videoNacked, audioLateRecovered                               atomic.Uint32
 }
 
 // foldVideoFec adds what inbound video FEC did since the last call.
@@ -161,6 +168,9 @@ func (s *mediaStatsCounters) snapshot() MediaStats {
 		AudioFramesSent:              s.framesSent.Load(),
 		AudioFramesSkippedDTX:        s.dtxSkipped.Load(),
 		AudioPacketsResent:           s.audioResent.Load(),
+		AudioPacketsNacked:           s.audioNacked.Load(),
+		VideoPacketsNacked:           s.videoNacked.Load(),
+		AudioPacketsRecoveredLate:    s.audioLateRecovered.Load(),
 		PeerReportedLossPercent:      s.peerLossPercent.Load(),
 		PeerReportedVideoLossPercent: s.peerVideoLossPercent.Load(),
 		RelayEstimatedBitrateBps:     s.relayBitrateBps.Load(),

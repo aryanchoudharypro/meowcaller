@@ -63,6 +63,22 @@ func (s *rtpClockScaler) normalize(payload []byte, seq uint16, ts uint32, enable
 	return uint32(s.at(s.unwrap - back))
 }
 
+// place returns ts in 16 kHz ticks without learning from it, for a late
+// packet that must not move the running count or the clock vote.
+func (s *rtpClockScaler) place(ts uint32) uint32 {
+	if !s.have || s.num == 0 {
+		return ts
+	}
+	if delta := int32(ts - s.unwrapTS); delta > 0 {
+		return uint32(s.at(s.unwrap + uint64(delta)))
+	}
+	back := uint64(-int64(int32(ts - s.unwrapTS)))
+	if back > s.unwrap-s.baseRaw {
+		return uint32(s.at(s.unwrap)) - uint32(back)
+	}
+	return uint32(s.at(s.unwrap - back))
+}
+
 // at maps a running peer timestamp to 16 kHz ticks.
 func (s *rtpClockScaler) at(raw uint64) uint64 {
 	return s.base16 + (raw-s.baseRaw)*s.den/s.num
