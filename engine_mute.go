@@ -82,6 +82,9 @@ func (e *engine) setMuted(c *Call, muted bool) error {
 	}
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/3987f7c809a0b1ca3296a0e9a4fbb7ce96ea3181/src/client/voip.rs#L1746-L1770
 	node := signaling.BuildMuteV2(c.id, to, creator, muteStateAttr(muted))
+	if e.muteBroadcast(c.id) {
+		signaling.MarkMuteV2Broadcast(&node)
+	}
 	node.Attrs["id"] = e.nextCallNodeID()
 	if err := e.transmitCallNode(context.Background(), node); err != nil {
 		e.c.log.Warn().Err(err).Str("call_id", c.id).Bool("muted", muted).Msg("send own mute_v2 failed")
@@ -228,4 +231,16 @@ func (e *engine) announceMuteToNewPeers(callID string) {
 			e.c.log.Debug().Err(err).Str("call_id", callID).Str("to", peer.String()).Msg("send network medium to new participant failed")
 		}
 	}
+}
+
+// muteBroadcast reports whether our <mute_v2> in a 1:1 call goes out with
+// broadcast="1": the peer has more than one device in the call (the devices
+// the offer rang).
+func (e *engine) muteBroadcast(callID string) bool {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj set_should_broadcast_for_1to1 (func 13615, call_signaling_sender.cc): not in a group call, and the peer participant's multi_device_info count (wa_call_participant_get_multi_device_info_count) above 1.
+	// ASSUMPTION: the engine flag that turns broadcasting off (call record offset 3519) is not one meowcaller ever sets; wrong if it marks a state such as an accepted call.
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m := e.calls[callID]
+	return m != nil && !m.group && len(m.offeredDevices) > 1
 }

@@ -1108,6 +1108,9 @@ func (e *engine) answer(c *Call) error {
 
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/3987f7c809a0b1ca3296a0e9a4fbb7ce96ea3181/src/voip/facade.rs#L3870-L3875
 	mute := signaling.BuildMuteV2(c.id, to, creator, muteStateAttr(c.IsMuted()))
+	if e.muteBroadcast(c.id) {
+		signaling.MarkMuteV2Broadcast(&mute)
+	}
 	mute.Attrs["id"] = e.c.wa.DangerousInternals().GenerateRequestID()
 	if err := e.transmitCallNode(context.Background(), mute); err != nil {
 		e.c.log.Warn().Err(err).Str("call_id", c.id).Msg("send own mute_v2 failed")

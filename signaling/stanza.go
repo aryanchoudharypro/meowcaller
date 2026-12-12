@@ -367,6 +367,16 @@ func BuildTerminate(p *TerminateParams, log ...zerolog.Logger) waBinary.Node {
 	return callWrap(p.To, nil, waBinary.Node{Tag: "terminate", Attrs: attrs, Content: content})
 }
 
+// MarkMuteV2Broadcast sets broadcast="1" on a <mute_v2> built by BuildMuteV2.
+func MarkMuteV2Broadcast(n *waBinary.Node) {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj serialize_mute_v2 (func 12391) writes broadcast="1" when the message's broadcast flag is set.
+	for _, child := range n.GetChildren() {
+		if child.Tag == "mute_v2" {
+			child.Attrs["broadcast"] = "1"
+		}
+	}
+}
+
 // BuildMuteV2 builds <mute_v2 call-id call-creator mute-state>.
 func BuildMuteV2(callID string, to, callCreator types.JID, muteState string, log ...zerolog.Logger) waBinary.Node {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/wacore/src/voip/stanza.rs#L297-L305

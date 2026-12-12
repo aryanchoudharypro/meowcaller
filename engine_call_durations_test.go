@@ -3,6 +3,9 @@ package meowcaller
 import (
 	"testing"
 	"time"
+
+	"github.com/purpshell/meowcaller/signaling"
+	"go.mau.fi/whatsmeow/types"
 )
 
 func TestCallDurationsSplitVideoFromAudio(t *testing.T) {
@@ -24,5 +27,26 @@ func TestCallDurationsSplitVideoFromAudio(t *testing.T) {
 	m.videoTotal = 5 * time.Minute
 	if d := eng.callDurations(m, call); d.VideoMs != d.ActiveMs || d.AudioMs != 0 {
 		t.Fatalf("video longer than the call not capped: %+v", d)
+	}
+}
+
+func TestMuteBroadcastWhenPeerHasSeveralDevices(t *testing.T) {
+	eng, _ := testEngineWithIncomingCall("MB")
+	m := eng.calls["MB"]
+	if eng.muteBroadcast("MB") {
+		t.Fatal("broadcast with no offered devices")
+	}
+	m.offeredDevices = []types.JID{peerJID(), peerJID()}
+	if !eng.muteBroadcast("MB") {
+		t.Fatal("no broadcast though the peer has two devices in the call")
+	}
+	m.group = true
+	if eng.muteBroadcast("MB") {
+		t.Fatal("broadcast in a group call")
+	}
+	node := signaling.BuildMuteV2("MB", peerJID(), creatorJID(), "1")
+	signaling.MarkMuteV2Broadcast(&node)
+	if node.GetChildren()[0].Attrs["broadcast"] != "1" {
+		t.Fatalf("mute_v2 = %v", node)
 	}
 }

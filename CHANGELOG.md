@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — mute_v2 broadcast in 1:1 calls — `implemented`
+
+- Our `<mute_v2>` in a 1:1 call carries `broadcast="1"` when the peer has more than one device in the call (the devices the offer rang), as WA Web's `set_should_broadcast_for_1to1` (wasm func 13615) sets the flag `serialize_mute_v2` (func 12391) writes: not a group call, and the peer's multi-device info count above 1. New `signaling.MarkMuteV2Broadcast`. Unit test passes; NOT VALIDATED live.
+
 ### signaling, engine — call time in milliseconds, also on the terminate — `implemented`
 
 - A terminate for a connected call now carries `duration`, `audio_duration` and `video_duration`, as WA Web's `make_and_send_terminate_impl` (wasm func 13633) copies them from its call info and `serialize_terminate` (func 12332) writes each above 0. Sent on hang up and on a lost call.
