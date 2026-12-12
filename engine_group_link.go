@@ -20,7 +20,7 @@ func (e *engine) groupKeyPending(callID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	m := e.calls[callID]
-	return m != nil && m.group && m.link && !m.hasGroupEpoch
+	return m != nil && m.group && (m.link || m.voiceChat) && !m.hasGroupEpoch
 }
 
 // maybeScheduleLinkEpochFallback arms a one-shot epoch fan-out for a call-link
@@ -32,7 +32,7 @@ func (e *engine) maybeScheduleLinkEpochFallback(callID string) {
 	self := e.c.wa.Store.GetLID()
 	e.mu.Lock()
 	m := e.calls[callID]
-	if m == nil || !m.link || m.hasGroupEpoch || m.linkEpochFallbackSet || m.groupUpdate == nil ||
+	if m == nil || !(m.link || m.voiceChat) || m.hasGroupEpoch || m.linkEpochFallbackSet || m.groupUpdate == nil ||
 		m.creator.User != self.User || len(groupRekeyRecipients(*m.groupUpdate, self)) == 0 {
 		e.mu.Unlock()
 		return

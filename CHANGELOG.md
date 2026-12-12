@@ -44,6 +44,15 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 - `BuildPreaccept` no longer writes `<encopt keygen="2">`. WA Web's `serialize_preaccept` (wasm func 12328) writes audio, video, capability and screen info only; its encopt writer (func 12291) is called from the offer, accept and rekey serializers, never from the preaccept. Unit tests pass; NOT VALIDATED live.
 
+### engine, signaling — group voice chats — `implemented`
+
+- `StartVoiceChat(group)` starts a WhatsApp voice chat: a group-bound offer to the call whose `<group_info>` carries the member phash and only us (wasm `serialize_offer`, `is_group_phash_based_call`); the server tells members with silent `vc_init` offers. The phash is WA Web's `phashV1` (SHA-1 of the sorted LID user JIDs, ours included, first 6 bytes base64, `1:` prefix); it reproduced the phash of a real `vc_wave_all` offer from its group's member list.
+- Silent offers (`vc_init`, `vc_wave`, `vc_wave_all`, `wave`) never ring and are listed as joinable with `JoinableCall.VoiceChat` and `Phash`, even without a joinable flag, while someone is in them. Waves are reported through `OnVoiceChatWave` (sender, group, reason, first wave), as WA's `VoiceChatWaveReceived` event.
+- Joining a voice chat is the existing late accept; its media connects before the key epoch like a call-link call, and the starter hands out an epoch if no joiner's arrives.
+- `WaveVoiceChat(call)` sends a lightweight `vc_wave_all` offer (assumed to go to the call and fan out by phash).
+- A voice chat with only us in it ends through the group lonely timer, like any group call.
+- Unit tests pass; NOT VALIDATED live.
+
 ### signaling/call_duration — zero durations left out — `implemented`
 
 - `BuildDuration` now leaves `audio_duration` or `video_duration` out when it is 0, as WA Web's `serialize_duration` (wasm func 12416) does through its only-if-positive helper (func 12333). A voice call no longer reports `video_duration="0"`. Unit tests pass; NOT VALIDATED live.
