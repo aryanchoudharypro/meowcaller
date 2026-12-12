@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### livecall — who removed us from a call — `implemented`
+
+- New `Call.RemovedBy`: when a call ends with reason `user_removed`, the sender of that terminate, as WA Web's `handle_terminate` (wasm func 13707) passes the terminate's sender to `send_call_user_removed_event` (func 12986) as `remover_jid`, and WA Web names that person in "You have been removed from the call by {name}". Unit test passes; NOT VALIDATED live.
+
 ### engine — recheck joinable group calls with a lobby query — `implemented`
 
 - New `Client.CheckOngoingCalls`: for each joinable group call it sends `<lobby query="1">`, as WA Web's `checkOngoingCalls` does after the offline queue drains and every 5 minutes (`wa_call_check_ongoing_call`, wasm func 12476, → `make_and_send_lobby_query`, func 13623; `serialize_lobby`, func 12352, writes the query flag). A refused query or an empty roster ends the joinable call; a roster refreshes its count. New `signaling.BuildGroupLobbyQuery`. Unit test passes; NOT VALIDATED live.

@@ -37,10 +37,12 @@ type Call struct {
 	onMuteRequest     func(by types.JID)
 	onParticipantMute func(user types.JID, muted bool)
 	onInviteRefused   func(user types.JID, code string)
-	muted             bool
-	muteMu            sync.Mutex
-	stats             mediaStatsCounters
-	health            audioHealthWatch
+	// removedBy is who sent the user_removed terminate that ended the call.
+	removedBy types.JID
+	muted     bool
+	muteMu    sync.Mutex
+	stats     mediaStatsCounters
+	health    audioHealthWatch
 	// negotiatedOpus mirrors the signaling's codec choice; peerSendsOpus is
 	// set once the peer's own packets settle as standard Opus. Either means
 	// the peer decodes the shared payload type as Opus.
@@ -180,6 +182,15 @@ func (c *Call) Peer() types.JID {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.peer
+}
+
+// RemovedBy is who removed us from the call, when it ended with reason
+// "user_removed": the sender of that terminate. Empty otherwise.
+func (c *Call) RemovedBy() types.JID {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj handle_terminate (func 13707) logs "%s has been removed by %s" with the terminate's sender (message offset 72, the sender JID handle_mute_v2 also reads) and passes it to send_call_user_removed_event (func 12986) as remover_jid, which WAWebVoipHandleNativeCallEventCallLinkHandlers shows by name.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.removedBy
 }
 
 // GroupState returns the latest group-call roster, if this is a group call.

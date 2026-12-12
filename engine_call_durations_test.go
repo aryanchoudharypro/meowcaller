@@ -6,6 +6,7 @@ import (
 
 	"github.com/purpshell/meowcaller/signaling"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 func TestCallDurationsSplitVideoFromAudio(t *testing.T) {
@@ -48,5 +49,17 @@ func TestMuteBroadcastWhenPeerHasSeveralDevices(t *testing.T) {
 	signaling.MarkMuteV2Broadcast(&node)
 	if node.GetChildren()[0].Attrs["broadcast"] != "1" {
 		t.Fatalf("mute_v2 = %v", node)
+	}
+}
+
+func TestUserRemovedTerminateRecordsRemover(t *testing.T) {
+	eng, call := testEngineWithIncomingCall("RM")
+	eng.noteRemovedBy(&events.CallTerminate{BasicCallMeta: types.BasicCallMeta{CallID: "RM", From: creatorJID()}, Reason: "hangup"})
+	if !call.RemovedBy().IsEmpty() {
+		t.Fatal("remover set for a plain hangup")
+	}
+	eng.noteRemovedBy(&events.CallTerminate{BasicCallMeta: types.BasicCallMeta{CallID: "RM", From: creatorJID()}, Reason: "user_removed"})
+	if call.RemovedBy() != creatorJID().ToNonAD() {
+		t.Fatalf("remover = %v, want %v", call.RemovedBy(), creatorJID().ToNonAD())
 	}
 }

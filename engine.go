@@ -303,6 +303,7 @@ func (e *engine) install() {
 			}
 			e.onRelay(ev.CallID, ev.Data)
 		case *events.CallTerminate:
+			e.noteRemovedBy(ev)
 			e.onTerminate(ev.CallID, ev.Reason)
 		case *events.CallReject:
 			e.onReject(ev)
@@ -2290,6 +2291,20 @@ func (e *engine) onVideoStanza(v *waBinary.Node) {
 }
 
 // onTerminate tears down a call's media and fires the Call's OnEnd listener.
+// noteRemovedBy records who removed us when a terminate says user_removed.
+func (e *engine) noteRemovedBy(ev *events.CallTerminate) {
+	if ev.Reason != "user_removed" || ev.From.IsEmpty() {
+		return
+	}
+	m := e.lookup(ev.CallID)
+	if m == nil || m.call == nil {
+		return
+	}
+	m.call.mu.Lock()
+	m.call.removedBy = ev.From.ToNonAD()
+	m.call.mu.Unlock()
+}
+
 func (e *engine) onTerminate(callID, reason string) {
 	e.c.log.Info().Str("call_id", callID).Str("reason", reason).Msg("call terminated")
 	e.mu.Lock()
