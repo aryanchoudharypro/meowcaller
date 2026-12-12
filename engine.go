@@ -844,6 +844,14 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 		e.c.log.Warn().Err(groupErr).Str("call_id", ev.CallID).Msg("parse inbound group offer failed")
 		return
 	}
+	// An ended group call's offer with a <terminate_hint> only updates the
+	// call log: WA's engine ends the call's joinable entry from it.
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj preprocess_offer_for_ended_call (func 13712) -> send_update_joinable_call_log_event_from_offer_terminate_hint
+	if ev.Ended {
+		e.c.log.Info().Str("call_id", ev.CallID).Msg("offer for an ended group call; no longer joinable")
+		e.forgetJoinable(ev.CallID, "ended_offer")
+		return
+	}
 	// Offline replay: on reconnect the server re-delivers call stanzas queued
 	// while we were away, marking each <call> with an `offline` attribute.
 	// WA Web never rings for those (offerReceivedWhileOffline: no alert, no

@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — ended group call offers end the joinable call — `implemented`
+
+- The whatsmeow fork (614fc4a) now passes an ended group call offer that carries `<terminate_hint>` on as `CallOffer{Ended: true}`, as WA Web's `preprocess_offer_for_ended_call` (wasm func 13712) updates the joinable call log from it. The engine never rings for it and drops the call from `JoinableCalls`. Unit test passes; NOT VALIDATED live.
+
 ### relay — relays dialed like WA Web (port 3480, IPv6, edgeray DTLS role) — `implemented`
 
 - A DTLS relay is dialed on port 3480 first, the port WA Web's DataChannel transport uses in place of the relay block's own (`TRUE_WEB_CLIENT_RELAY_PORT`, unless justknob 1929 asks for the original port), then on the offered port as before. Each next target starts 1 s after the last unless a channel is already open; the first to open wins.

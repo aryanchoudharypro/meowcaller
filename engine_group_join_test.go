@@ -236,3 +236,30 @@ func TestOneToOneTerminateFromThePeersOtherDeviceIsIgnored(t *testing.T) {
 		t.Fatalf("accepted_elsewhere ignored: %q", got)
 	}
 }
+
+func TestEndedGroupOfferEndsJoinableCallWithoutRinging(t *testing.T) {
+	eng, _ := testEngineWithIncomingCall("OTHER")
+	delete(eng.calls, "OTHER")
+	var rang bool
+	eng.c.OnIncomingCall(func(*Call) { rang = true })
+	eng.noteOfflineJoinable(&events.CallOffer{BasicCallMeta: types.BasicCallMeta{
+		CallID: "GCALL", CallCreator: creatorJID(), Offline: true, Timestamp: time.Now(),
+	}}, groupCallUpdate{
+		CallID: "GCALL", CallCreator: creatorJID(), Joinable: true, Media: "audio",
+		Participants: []groupCallParticipant{{JID: creatorJID(), State: "connected"}},
+	})
+	if len(eng.c.JoinableCalls()) != 1 {
+		t.Fatal("setup: offline call not joinable")
+	}
+	eng.onOffer(&events.CallOffer{
+		BasicCallMeta: types.BasicCallMeta{CallID: "GCALL", CallCreator: creatorJID(), Timestamp: time.Now()},
+		Data:          &waBinary.Node{Tag: "offer", Attrs: waBinary.Attrs{"call-id": "GCALL", "call-creator": creatorJID(), "is_call_ended": "1"}},
+		Ended:         true,
+	})
+	if rang || eng.calls["GCALL"] != nil {
+		t.Fatalf("ended offer rang (%t) or made call state", rang)
+	}
+	if len(eng.c.JoinableCalls()) != 0 {
+		t.Fatal("call still joinable after its ended offer")
+	}
+}

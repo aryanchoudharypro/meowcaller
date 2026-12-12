@@ -42,4 +42,4 @@ require (
 	golang.org/x/time v0.14.0 // indirect
 )
 
-replace go.mau.fi/whatsmeow => github.com/aryanchoudharypro/whatsmeow v0.0.0-20261210180525-ce807e1a5bd6
+replace go.mau.fi/whatsmeow => github.com/aryanchoudharypro/whatsmeow v0.0.0-20261212221747-614fc4a0622b
