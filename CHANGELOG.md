@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### video — frames carry their RTP timestamp — `implemented`
+
+- `ParticipantVideoFrame.RTPTimestamp` is the access unit's 90 kHz RTP timestamp, so an app can hold pictures in line with the peer's audio the way WA Web's `WAWebVoipAVSyncController` does (whatSnap does it in its renderer).
+
 ### livecall — who removed us from a call — `implemented`
 
 - New `Call.RemovedBy`: when a call ends with reason `user_removed`, the sender of that terminate, as WA Web's `handle_terminate` (wasm func 13707) passes the terminate's sender to `send_call_user_removed_event` (func 12986) as `remover_jid`, and WA Web names that person in "You have been removed from the call by {name}". Unit test passes; NOT VALIDATED live.

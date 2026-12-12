@@ -66,6 +66,9 @@ type ParticipantVideoFrame struct {
 	SSRC          uint32
 	Orientation   int
 	AccessUnit    []byte
+	// RTPTimestamp is the access unit's RTP timestamp (90 kHz), for lining
+	// the picture up with the peer's audio.
+	RTPTimestamp uint32
 	// ScreenShare is set on frames of a dual-stream screen share, which arrive only
 	// through Call.OnParticipantScreenFrame.
 	ScreenShare bool

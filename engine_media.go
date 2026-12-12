@@ -1684,6 +1684,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 					SSRC:          vh.Ssrc,
 					Orientation:   videoState.orientation,
 					AccessUnit:    frame,
+					RTPTimestamp:  vh.Timestamp,
 					ScreenShare:   true,
 				})
 				if screenFrameIn++; screenFrameIn == 1 {
@@ -1703,6 +1704,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 					SSRC:          vh.Ssrc,
 					Orientation:   videoState.orientation,
 					AccessUnit:    frame,
+					RTPTimestamp:  vh.Timestamp,
 				})
 			}
 			if sink := callVideoSink(call); sink != nil {
