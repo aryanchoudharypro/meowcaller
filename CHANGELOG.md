@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — relay silence timeouts from the server — `implemented`
+
+- The call shows reconnecting after `options.relay_unresponsive_timeout` (4000 ms in live settings) of relay silence and ends `options.relay_unresponsive_reset_timeout` (7500 ms) after the last redial finds nothing, instead of a fixed 5 s for both; absent settings keep 5 s. As WA's `check_for_unresponsive_relay` (wasm func 11468) rebinds after the first and resets the relay after the second. `signaling.VoipSettings` also reads `vid_rc.pli_freeze_timeout` and the NACK settings for the next changes. Unit tests pass; NOT VALIDATED live.
+
 ### video — frames carry their RTP timestamp — `implemented`
 
 - `ParticipantVideoFrame.RTPTimestamp` is the access unit's 90 kHz RTP timestamp, so an app can hold pictures in line with the peer's audio the way WA Web's `WAWebVoipAVSyncController` does (whatSnap does it in its renderer).

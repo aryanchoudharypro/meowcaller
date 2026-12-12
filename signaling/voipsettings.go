@@ -77,6 +77,21 @@ type VoipSettings struct {
 	// EdgerayDTLSActive mirrors options.enable_edgeray_dtls_active_mode: the
 	// relay starts the DTLS handshake itself, so we take the server role.
 	EdgerayDTLSActive bool
+	// RelayUnresponsiveMs mirrors options.relay_unresponsive_timeout and
+	// RelayUnresponsiveResetMs options.relay_unresponsive_reset_timeout; 0 if
+	// absent.
+	RelayUnresponsiveMs      int
+	RelayUnresponsiveResetMs int
+	// PLIFreezeMs mirrors vid_rc.pli_freeze_timeout; 0 if absent.
+	PLIFreezeMs int
+	// AudioNackOff and VideoNackOff are options.enable_hbh_nack_audio and
+	// enable_hbh_nack_video when present and off.
+	AudioNackOff bool
+	VideoNackOff bool
+	// AudioNackMaxSeqs mirrors options.audio_nack_max_seq_req and
+	// AudioNackMaxAgeMs rc.audio_nack_max_jb_delay; 0 if absent.
+	AudioNackMaxSeqs  int
+	AudioNackMaxAgeMs int
 }
 
 // MaxAudioRate is the highest audio sampling rate these settings let a call
@@ -166,20 +181,29 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 		RC struct {
 			TargetBitrate flexString `json:"target_bitrate"`
 			DTX           flexString `json:"dtx"`
+			NackMaxAgeMs  flexString `json:"audio_nack_max_jb_delay"`
 		} `json:"rc"`
+		VidRC struct {
+			PLIFreezeMs flexString `json:"pli_freeze_timeout"`
+		} `json:"vid_rc"`
 		Options struct {
-			SamplingRateOverrides flexString  `json:"enable_sampling_rate_overrides"`
-			Enable48kHzRTPClock   flexString  `json:"enable_48khz_rtp_clock"`
-			DTXStartMs            flexString  `json:"enable_additional_dtx_frames_at_call_start_ms"`
-			MaxAudioResends       flexString  `json:"max_rtp_audio_packet_resends"`
-			NetHealthMonitor      *flexString `json:"enable_network_health_monitor"`
-			NetHealthSamples      flexString  `json:"net_health_ping_loss_sample_size"`
-			NetHealthMaxBanners   flexString  `json:"net_health_max_sent_banner"`
-			NetHealthMaxSounds    flexString  `json:"net_health_max_sound_alert_audio"`
-			DisableP2P            flexString  `json:"disable_p2p"`
-			EnableWebP2P          flexString  `json:"enable_web_p2p"`
-			CallerTimeout         flexString  `json:"caller_timeout"`
-			EdgerayDTLSActive     flexString  `json:"enable_edgeray_dtls_active_mode"`
+			SamplingRateOverrides  flexString  `json:"enable_sampling_rate_overrides"`
+			Enable48kHzRTPClock    flexString  `json:"enable_48khz_rtp_clock"`
+			DTXStartMs             flexString  `json:"enable_additional_dtx_frames_at_call_start_ms"`
+			MaxAudioResends        flexString  `json:"max_rtp_audio_packet_resends"`
+			NetHealthMonitor       *flexString `json:"enable_network_health_monitor"`
+			NetHealthSamples       flexString  `json:"net_health_ping_loss_sample_size"`
+			NetHealthMaxBanners    flexString  `json:"net_health_max_sent_banner"`
+			NetHealthMaxSounds     flexString  `json:"net_health_max_sound_alert_audio"`
+			DisableP2P             flexString  `json:"disable_p2p"`
+			EnableWebP2P           flexString  `json:"enable_web_p2p"`
+			CallerTimeout          flexString  `json:"caller_timeout"`
+			EdgerayDTLSActive      flexString  `json:"enable_edgeray_dtls_active_mode"`
+			RelayUnresponsive      flexString  `json:"relay_unresponsive_timeout"`
+			RelayUnresponsiveReset flexString  `json:"relay_unresponsive_reset_timeout"`
+			AudioNack              *flexString `json:"enable_hbh_nack_audio"`
+			VideoNack              *flexString `json:"enable_hbh_nack_video"`
+			AudioNackMaxSeqs       flexString  `json:"audio_nack_max_seq_req"`
 		} `json:"options"`
 		AudioInit struct {
 			DriverSamplingRateMax flexString `json:"driver_sampling_rate_max"`
@@ -196,28 +220,35 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 		return nil, fmt.Errorf("signaling: parse voip_settings: %w", err)
 	}
 	vs := &VoipSettings{
-		UseMlowCodecV1:         settingIsOn(string(doc.Encode.UseMlowCodecV1)),
-		FrameMs:                atoiOrZero(string(doc.Encode.FrameMs)),
-		TargetBitrate:          atoiOrZero(string(doc.RC.TargetBitrate)),
-		Present:                true,
-		SamplingRateOverrides:  settingIsOn(string(doc.Options.SamplingRateOverrides)),
-		DriverSamplingRateMax:  atoiOrZero(string(doc.AudioInit.DriverSamplingRateMax)),
-		ConfBridgeSamplingRate: atoiOrZero(string(doc.ConfBridge.SamplingRate)),
-		EncodeSamplingRate:     atoiOrZero(string(doc.Encode.SamplingRate)),
-		ForceSWB:               settingIsOn(string(doc.AudioDev.ForceSWB)),
-		Enable48kHzRTPClock:    settingIsOn(string(doc.Options.Enable48kHzRTPClock)),
-		OpusMaxBandwidth:       atoiOrZero(string(doc.Encode.OpusMaxBandwidth)),
-		DTX:                    settingIsOn(string(doc.RC.DTX)),
-		DTXStartMs:             atoiOrZero(string(doc.Options.DTXStartMs)),
-		MaxAudioResends:        atoiOrZero(string(doc.Options.MaxAudioResends)),
-		NetHealthOff:           doc.Options.NetHealthMonitor != nil && !settingIsOn(string(*doc.Options.NetHealthMonitor)),
-		NetHealthSamples:       atoiOrZero(string(doc.Options.NetHealthSamples)),
-		NetHealthMaxBanners:    atoiOrZero(string(doc.Options.NetHealthMaxBanners)),
-		NetHealthMaxSounds:     atoiOrZero(string(doc.Options.NetHealthMaxSounds)),
-		DisableP2P:             settingIsOn(string(doc.Options.DisableP2P)),
-		EnableWebP2P:           settingIsOn(string(doc.Options.EnableWebP2P)),
-		CallerTimeout:          atoiOrZero(string(doc.Options.CallerTimeout)),
-		EdgerayDTLSActive:      settingIsOn(string(doc.Options.EdgerayDTLSActive)),
+		UseMlowCodecV1:           settingIsOn(string(doc.Encode.UseMlowCodecV1)),
+		FrameMs:                  atoiOrZero(string(doc.Encode.FrameMs)),
+		TargetBitrate:            atoiOrZero(string(doc.RC.TargetBitrate)),
+		Present:                  true,
+		SamplingRateOverrides:    settingIsOn(string(doc.Options.SamplingRateOverrides)),
+		DriverSamplingRateMax:    atoiOrZero(string(doc.AudioInit.DriverSamplingRateMax)),
+		ConfBridgeSamplingRate:   atoiOrZero(string(doc.ConfBridge.SamplingRate)),
+		EncodeSamplingRate:       atoiOrZero(string(doc.Encode.SamplingRate)),
+		ForceSWB:                 settingIsOn(string(doc.AudioDev.ForceSWB)),
+		Enable48kHzRTPClock:      settingIsOn(string(doc.Options.Enable48kHzRTPClock)),
+		OpusMaxBandwidth:         atoiOrZero(string(doc.Encode.OpusMaxBandwidth)),
+		DTX:                      settingIsOn(string(doc.RC.DTX)),
+		DTXStartMs:               atoiOrZero(string(doc.Options.DTXStartMs)),
+		MaxAudioResends:          atoiOrZero(string(doc.Options.MaxAudioResends)),
+		NetHealthOff:             doc.Options.NetHealthMonitor != nil && !settingIsOn(string(*doc.Options.NetHealthMonitor)),
+		NetHealthSamples:         atoiOrZero(string(doc.Options.NetHealthSamples)),
+		NetHealthMaxBanners:      atoiOrZero(string(doc.Options.NetHealthMaxBanners)),
+		NetHealthMaxSounds:       atoiOrZero(string(doc.Options.NetHealthMaxSounds)),
+		DisableP2P:               settingIsOn(string(doc.Options.DisableP2P)),
+		EnableWebP2P:             settingIsOn(string(doc.Options.EnableWebP2P)),
+		CallerTimeout:            atoiOrZero(string(doc.Options.CallerTimeout)),
+		EdgerayDTLSActive:        settingIsOn(string(doc.Options.EdgerayDTLSActive)),
+		RelayUnresponsiveMs:      atoiOrZero(string(doc.Options.RelayUnresponsive)),
+		RelayUnresponsiveResetMs: atoiOrZero(string(doc.Options.RelayUnresponsiveReset)),
+		PLIFreezeMs:              atoiOrZero(string(doc.VidRC.PLIFreezeMs)),
+		AudioNackOff:             doc.Options.AudioNack != nil && !settingIsOn(string(*doc.Options.AudioNack)),
+		VideoNackOff:             doc.Options.VideoNack != nil && !settingIsOn(string(*doc.Options.VideoNack)),
+		AudioNackMaxSeqs:         atoiOrZero(string(doc.Options.AudioNackMaxSeqs)),
+		AudioNackMaxAgeMs:        atoiOrZero(string(doc.RC.NackMaxAgeMs)),
 	}
 	lg.Debug().
 		Bool("use_mlow_codec_v1", vs.UseMlowCodecV1).

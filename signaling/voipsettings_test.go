@@ -74,3 +74,21 @@ func TestParseVoipSettingsEdgerayDTLSActive(t *testing.T) {
 		t.Fatal("absent flag read as on")
 	}
 }
+
+func TestParseVoipSettingsRelayTimeoutsAndNack(t *testing.T) {
+	// Values from a live voip_settings blob (2026-11-03 logs).
+	vs, err := ParseVoipSettings([]byte(`{"options":{"relay_unresponsive_timeout":"4000","relay_unresponsive_reset_timeout":"7500","enable_hbh_nack_audio":"true","enable_hbh_nack_video":"false","audio_nack_max_seq_req":"10"},"rc":{"audio_nack_max_jb_delay":"700"},"vid_rc":{"pli_freeze_timeout":"2500"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vs.RelayUnresponsiveMs != 4000 || vs.RelayUnresponsiveResetMs != 7500 || vs.PLIFreezeMs != 2500 {
+		t.Fatalf("timeouts %d/%d/%d", vs.RelayUnresponsiveMs, vs.RelayUnresponsiveResetMs, vs.PLIFreezeMs)
+	}
+	if vs.AudioNackOff || !vs.VideoNackOff || vs.AudioNackMaxSeqs != 10 || vs.AudioNackMaxAgeMs != 700 {
+		t.Fatalf("nack settings %+v", vs)
+	}
+	vs, _ = ParseVoipSettings([]byte(`{"options":{}}`))
+	if vs.AudioNackOff || vs.VideoNackOff || vs.RelayUnresponsiveMs != 0 {
+		t.Fatal("absent settings read as set")
+	}
+}

@@ -39,21 +39,42 @@ type reconnectStep struct {
 // a 1:1 call, no media from the peer for peerMediaTimeout means theirs is.
 // Safe for concurrent use.
 type connectionWatch struct {
-	mu          sync.Mutex
-	lastRelay   time.Time
-	lastPeer    time.Time
-	peerSeen    bool
-	lostSince   time.Time
-	shown       bool
-	attempts    int
-	redialing   bool
-	nextAttempt time.Time
-	lastDone    time.Time
+	mu sync.Mutex
+	// unresponsive is how long the relay may stay silent before the call is
+	// reconnecting (options.relay_unresponsive_timeout); reset is how long
+	// after the last redial it may stay silent before the call ends
+	// (options.relay_unresponsive_reset_timeout). Both default to
+	// relayUnresponsiveAfter.
+	unresponsive time.Duration
+	reset        time.Duration
+	lastRelay    time.Time
+	lastPeer     time.Time
+	peerSeen     bool
+	lostSince    time.Time
+	shown        bool
+	attempts     int
+	redialing    bool
+	nextAttempt  time.Time
+	lastDone     time.Time
 }
 
 func newConnectionWatch(now time.Time) *connectionWatch {
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
-	return &connectionWatch{lastRelay: now}
+	return &connectionWatch{lastRelay: now, unresponsive: relayUnresponsiveAfter, reset: relayUnresponsiveAfter}
+}
+
+// setRelayTimeouts takes the server's relay silence timeouts; zero keeps the
+// default.
+func (w *connectionWatch) setRelayTimeouts(unresponsive, reset time.Duration) {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj check_for_unresponsive_relay (func 11468: "No data or pings from relay %d (dir %d) for %dms, %dms after rebind attempt, resetting relay contexts"), settings tp->relay_unresponsive_timeout / tp->relay_unresponsive_reset_timeout (func 14087)
+	w.mu.Lock()
+	if unresponsive > 0 {
+		w.unresponsive = unresponsive
+	}
+	if reset > 0 {
+		w.reset = reset
+	}
+	w.mu.Unlock()
 }
 
 func (w *connectionWatch) onRelayPacket(now time.Time) {
@@ -89,7 +110,7 @@ func (w *connectionWatch) poll(now time.Time, active, watchPeer bool) reconnectS
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	transportLost := now.Sub(w.lastRelay) >= relayUnresponsiveAfter
+	transportLost := now.Sub(w.lastRelay) >= w.unresponsive
 	peerLost := active && watchPeer && w.peerSeen && now.Sub(w.lastPeer) >= peerMediaTimeout
 	var step reconnectStep
 	if !transportLost && !peerLost {
@@ -115,7 +136,7 @@ func (w *connectionWatch) poll(now time.Time, active, watchPeer bool) reconnectS
 		step.redial = true
 	}
 	exhausted := transportLost && w.attempts == len(relayRedialBackoff) && !w.redialing &&
-		now.Sub(w.lastDone) >= relayUnresponsiveAfter
+		now.Sub(w.lastDone) >= w.reset
 	if exhausted || now.Sub(w.lostSince) >= reconnectGiveUpAfter {
 		step.giveUp = true
 	}
@@ -198,6 +219,10 @@ func (e *engine) superviseConnection(ctx context.Context, callID string, call *C
 		case <-ticker.C:
 		}
 		now := time.Now()
+		if call != nil {
+			watch.setRelayTimeouts(time.Duration(call.relayUnresponsiveMs.Load())*time.Millisecond,
+				time.Duration(call.relayResetMs.Load())*time.Millisecond)
+		}
 		active := call != nil && call.State() == CallPhaseActive
 		watchPeer := call != nil && !isGroup() && !call.peerMuted.Load()
 		step := watch.poll(now, active, watchPeer)

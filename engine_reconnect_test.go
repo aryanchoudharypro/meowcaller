@@ -112,3 +112,30 @@ func TestConnectionWatchDoesNotShowReconnectingBeforeTheCallConnects(t *testing.
 		t.Fatalf("%+v, want a silent redial while connecting", step)
 	}
 }
+
+func TestConnectionWatchUsesTheServersRelayTimeouts(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0)
+	w := newConnectionWatch(start)
+	w.setRelayTimeouts(4*time.Second, 7500*time.Millisecond)
+	at := func(d time.Duration) time.Time { return start.Add(d) }
+	if step := w.poll(at(3999*time.Millisecond), true, true); step.changed {
+		t.Fatalf("reconnecting before 4 s: %+v", step)
+	}
+	if step := w.poll(at(4*time.Second), true, true); !step.changed || !step.reconnecting {
+		t.Fatalf("at 4 s: %+v, want reconnecting", step)
+	}
+	done := 4 * time.Second
+	for _, backoff := range []time.Duration{time.Second, 2 * time.Second, 3 * time.Second} {
+		done += backoff
+		if step := w.poll(at(done), true, true); !step.redial {
+			t.Fatalf("no redial at %s", done)
+		}
+		w.redialDone(at(done))
+	}
+	if step := w.poll(at(done+7499*time.Millisecond), true, true); step.giveUp {
+		t.Fatal("gave up before the 7.5 s reset timeout")
+	}
+	if step := w.poll(at(done+7500*time.Millisecond), true, true); !step.giveUp {
+		t.Fatalf("still on after the reset timeout: %+v", step)
+	}
+}

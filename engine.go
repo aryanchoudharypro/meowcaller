@@ -1728,6 +1728,13 @@ func (e *engine) applyVoipSettingsCodec(m *engineCall, node *waBinary.Node, call
 				m.call.netHealthSamples.Store(int32(vs.NetHealthSamples))
 				m.call.netHealthMaxBanners.Store(int32(vs.NetHealthMaxBanners))
 				m.call.netHealthMaxSounds.Store(int32(vs.NetHealthMaxSounds))
+				m.call.relayUnresponsiveMs.Store(int32(vs.RelayUnresponsiveMs))
+				m.call.relayResetMs.Store(int32(vs.RelayUnresponsiveResetMs))
+				m.call.pliFreezeMs.Store(int32(vs.PLIFreezeMs))
+				m.call.audioNackOff.Store(vs.AudioNackOff)
+				m.call.videoNackOff.Store(vs.VideoNackOff)
+				m.call.audioNackMaxSeqs.Store(int32(vs.AudioNackMaxSeqs))
+				m.call.audioNackMaxAgeMs.Store(int32(vs.AudioNackMaxAgeMs))
 			}
 			if vs.Enable48kHzRTPClock && m.call != nil {
 				m.call.peerClock48k.Store(true)

@@ -56,11 +56,27 @@ type Call struct {
 	dtx        atomic.Bool
 	dtxStartMs atomic.Int32
 	// audioResends is options.max_rtp_audio_packet_resends (0 = default).
-	audioResends    atomic.Int32
-	peerSendsOpus   atomic.Bool
-	onAudioHealth   func(AudioHealth)
-	onNetworkHealth func(NetworkHealth)
-	peerPlatform    atomic.Value
+	audioResends atomic.Int32
+	// relayUnresponsiveMs and relayResetMs are the server's relay silence
+	// timeouts (options.relay_unresponsive_timeout and
+	// relay_unresponsive_reset_timeout); 0 keeps the default.
+	relayUnresponsiveMs atomic.Int32
+	relayResetMs        atomic.Int32
+	// pliFreezeMs is vid_rc.pli_freeze_timeout: a keyframe is asked for when
+	// the peer's video has not shown a picture for this long; 0 = default.
+	pliFreezeMs atomic.Int32
+	// audioNackOff and videoNackOff are options.enable_hbh_nack_audio and
+	// enable_hbh_nack_video turned off by the server.
+	audioNackOff atomic.Bool
+	videoNackOff atomic.Bool
+	// audioNackMaxSeqs is options.audio_nack_max_seq_req and audioNackMaxAgeMs
+	// rc.audio_nack_max_jb_delay; 0 = default.
+	audioNackMaxSeqs  atomic.Int32
+	audioNackMaxAgeMs atomic.Int32
+	peerSendsOpus     atomic.Bool
+	onAudioHealth     func(AudioHealth)
+	onNetworkHealth   func(NetworkHealth)
+	peerPlatform      atomic.Value
 	// netHealth* are the server's options.net_health_* settings.
 	netHealthOff             atomic.Bool
 	netHealthSamples         atomic.Int32
