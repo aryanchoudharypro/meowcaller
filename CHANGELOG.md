@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — recheck joinable group calls with a lobby query — `implemented`
+
+- New `Client.CheckOngoingCalls`: for each joinable group call it sends `<lobby query="1">`, as WA Web's `checkOngoingCalls` does after the offline queue drains and every 5 minutes (`wa_call_check_ongoing_call`, wasm func 12476, → `make_and_send_lobby_query`, func 13623; `serialize_lobby`, func 12352, writes the query flag). A refused query or an empty roster ends the joinable call; a roster refreshes its count. New `signaling.BuildGroupLobbyQuery`. Unit test passes; NOT VALIDATED live.
+
 ### engine — mute_v2 broadcast in 1:1 calls — `implemented`
 
 - Our `<mute_v2>` in a 1:1 call carries `broadcast="1"` when the peer has more than one device in the call (the devices the offer rang), as WA Web's `set_should_broadcast_for_1to1` (wasm func 13615) sets the flag `serialize_mute_v2` (func 12391) writes: not a group call, and the peer's multi-device info count above 1. New `signaling.MarkMuteV2Broadcast`. Unit test passes; NOT VALIDATED live.

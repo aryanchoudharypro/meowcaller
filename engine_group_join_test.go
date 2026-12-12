@@ -263,3 +263,29 @@ func TestEndedGroupOfferEndsJoinableCallWithoutRinging(t *testing.T) {
 		t.Fatal("call still joinable after its ended offer")
 	}
 }
+
+func TestCheckOngoingCallsQueriesAndDropsEndedCalls(t *testing.T) {
+	eng, _, sent := testEngineWithGroupInvite("OTHER")
+	delete(eng.calls, "OTHER")
+	roster := groupCallUpdate{
+		CallID: "GCALL", CallCreator: creatorJID(), Joinable: true, Media: "audio",
+		Participants: []groupCallParticipant{{JID: creatorJID(), State: "connected"}},
+	}
+	eng.noteOfflineJoinable(&events.CallOffer{BasicCallMeta: types.BasicCallMeta{
+		CallID: "GCALL", CallCreator: creatorJID(), Offline: true, Timestamp: time.Now(),
+	}}, roster)
+	eng.c.CheckOngoingCalls(context.Background())
+	if len(*sent) != 1 {
+		t.Fatalf("sent %d stanzas, want one lobby query", len(*sent))
+	}
+	q := (*sent)[0]
+	lobby := q.GetChildren()[0]
+	if lobby.Tag != "lobby" || lobby.Attrs["query"] != "1" || lobby.Attrs["call-id"] != "GCALL" {
+		t.Fatalf("query = %v", q)
+	}
+	id, _ := q.Attrs["id"].(string)
+	eng.onCallAck(&waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "call", "type": "lobby", "id": id, "error": "404"}})
+	if len(eng.c.JoinableCalls()) != 0 {
+		t.Fatal("call still joinable after the server refused the lobby query")
+	}
+}

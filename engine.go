@@ -58,6 +58,9 @@ type engine struct {
 	// ringingOffline holds joinable calls that come from an offline offer
 	// and haven't had the terminate that ends their ringing yet.
 	ringingOffline map[string]bool
+	// lobbyQueries maps the id of each <lobby query="1"> CheckOngoingCalls
+	// sent to its call.
+	lobbyQueries map[string]string
 	// terminateJoinable records, per call-id, a raw terminate's joinable flag
 	// until whatsmeow's CallTerminate event for it arrives.
 	terminateJoinable map[string]bool
@@ -1881,6 +1884,9 @@ func (e *engine) applyGroupAckVoipSettings(callID string, ack *waBinary.Node) {
 // one to anything else (a video state, a mute) only fails that stanza.
 func (e *engine) onCallAck(ack *waBinary.Node) {
 	ackKind := ack.AttrGetter().OptionalString("type")
+	if id := ack.AttrGetter().OptionalString("id"); id != "" && (ackKind == "lobby" || ackKind == "") && e.onLobbyQueryAck(ack, id) {
+		return
+	}
 	lobbyAnswered := (ackKind == "lobby" || ackKind == "") && e.onLobbyAck(ack)
 	if lobbyAnswered && ack.AttrGetter().OptionalString("error") != "" {
 		return

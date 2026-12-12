@@ -150,6 +150,95 @@ func (e *engine) sendJoinLobby(ctx context.Context, callID string, creator types
 	}
 }
 
+// CheckOngoingCalls asks the server about every group call listed as
+// joinable, as WA Web does when its offline queue has drained and every five
+// minutes after: a call the server no longer knows stops being joinable, and
+// one it reports with nobody in it too.
+func (c *Client) CheckOngoingCalls(ctx context.Context) {
+	// Source of truth: WA Web WAWebVoipCheckOngoingCalls (run on offline delivery end and by a periodic task, interval 300) -> checkOngoingCalls -> VoIP wasm rEjXwUYzMaj wa_call_check_ongoing_call (func 12476) -> make_and_send_lobby_query (func 13623) for each call that is not the active one.
+	if c == nil || c.eng == nil {
+		return
+	}
+	c.eng.checkOngoingCalls(ctx)
+}
+
+func (e *engine) checkOngoingCalls(ctx context.Context) {
+	e.mu.Lock()
+	var calls []JoinableCall
+	for id, j := range e.joinable {
+		if e.calls[id] == nil {
+			calls = append(calls, j)
+		}
+	}
+	e.mu.Unlock()
+	for _, j := range calls {
+		id := e.nextCallNodeID()
+		query, err := signaling.BuildGroupLobbyQuery(j.CallID, j.Creator, id)
+		if err != nil {
+			e.c.log.Debug().Err(err).Str("call_id", j.CallID).Msg("build lobby query failed")
+			continue
+		}
+		e.mu.Lock()
+		if e.lobbyQueries == nil {
+			e.lobbyQueries = map[string]string{}
+		}
+		e.lobbyQueries[id] = j.CallID
+		e.mu.Unlock()
+		if err := e.transmitCallNode(ctx, query); err != nil {
+			e.mu.Lock()
+			delete(e.lobbyQueries, id)
+			e.mu.Unlock()
+			e.c.log.Debug().Err(err).Str("call_id", j.CallID).Msg("send lobby query failed")
+			continue
+		}
+		e.c.log.Debug().Str("call_id", j.CallID).Msg("asked the server whether a joinable call is still going on")
+	}
+}
+
+// onLobbyQueryAck applies the server's answer to a lobby query: a refusal
+// means the call is over; a roster refreshes how many are in it, and an
+// empty one ends it.
+func (e *engine) onLobbyQueryAck(ack *waBinary.Node, id string) bool {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj handle_lobby_ack ("Received kMessageTypeLobbyAck with %d participants") and its "lobby nacked event".
+	e.mu.Lock()
+	callID, ok := e.lobbyQueries[id]
+	delete(e.lobbyQueries, id)
+	e.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if code := ack.AttrGetter().OptionalString("error"); code != "" {
+		e.c.log.Info().Str("call_id", callID).Str("error_code", code).Msg("server refused the lobby query; call is over")
+		e.forgetJoinable(callID, "lobby_query_nack")
+		return true
+	}
+	update, has, err := signaling.ParseInitialGroupCallAck(ack)
+	if err != nil || !has {
+		e.c.log.Debug().Err(err).Str("call_id", callID).Bool("has_group_info", has).Msg("lobby query answered without a roster")
+		return true
+	}
+	connected := connectedOthers(groupCallUpdateFromSignaling(*update), e.c.wa.Store.GetLID().String())
+	if connected == 0 {
+		e.forgetJoinable(callID, "lobby_query_empty")
+		return true
+	}
+	e.mu.Lock()
+	joinable, ok := e.joinable[callID]
+	if !ok || e.calls[callID] != nil {
+		e.mu.Unlock()
+		return true
+	}
+	joinable.Connected = connected
+	joinable.Seen = time.Now()
+	e.joinable[callID] = joinable
+	notify, list := e.onJoinable, e.joinableListLocked(time.Now())
+	e.mu.Unlock()
+	if notify != nil {
+		notify(list)
+	}
+	return true
+}
+
 // onLobbyAck notes the server's answer to a join lobby. A refusal is logged;
 // the join's accept still decides.
 func (e *engine) onLobbyAck(ack *waBinary.Node) bool {

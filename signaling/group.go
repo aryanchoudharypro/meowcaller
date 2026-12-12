@@ -200,6 +200,22 @@ func BuildGroupLobby(callID string, callCreator types.JID, requestID string) (wa
 	return node, nil
 }
 
+// BuildGroupLobbyQuery builds the <lobby query="1"> WA's engine sends to ask
+// the server whether a group call it lists as ongoing is still going on.
+func BuildGroupLobbyQuery(callID string, callCreator types.JID, requestID string) (waBinary.Node, error) {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj make_and_send_lobby_query (func 13623) sets the lobby message's query flag, which serialize_lobby (func 12352) writes as query="1".
+	node, err := BuildGroupLobby(callID, callCreator, requestID)
+	if err != nil {
+		return node, err
+	}
+	for _, child := range node.GetChildren() {
+		if child.Tag == "lobby" {
+			child.Attrs["query"] = "1"
+		}
+	}
+	return node, nil
+}
+
 // GroupCallMinRemoteParticipants is the fewest remote users a new group call may
 // ring: two for an ad-hoc call, one for a call bound to a group.
 func GroupCallMinRemoteParticipants(groupBound bool) int {
