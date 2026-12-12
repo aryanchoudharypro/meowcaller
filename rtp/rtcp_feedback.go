@@ -26,6 +26,10 @@ func ParseRtcpFeedback(data []byte) RtcpFeedback {
 			break
 		}
 		format := data[0] & 0x1f
+		if format&0x10 != 0 {
+			// WhatsApp's profile-extension flag rides the top bit of FMT.
+			format &= 0x0f
+		}
 		pt := data[1]
 		words := int(binary.BigEndian.Uint16(data[2:4]))
 		size := (words + 1) * 4

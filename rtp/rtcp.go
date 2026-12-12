@@ -13,6 +13,7 @@ import (
 const (
 	RtcpPtSr         uint8 = 200
 	RtcpPtSdes       uint8 = 202
+	RtcpPtRtpfb      uint8 = 205
 	RtcpPtPsfb       uint8 = 206
 	RtcpPtWaCompact  uint8 = 208
 	RtcpPtWaCompact2 uint8 = 209
@@ -471,4 +472,41 @@ func ParseReceptionFractionLost(data []byte, mediaSsrc uint32) (fraction uint8, 
 		offset += packetLen
 	}
 	return 0, false
+}
+
+// BuildGenericNACK builds an RFC 4585 generic NACK (PT 205, FMT 1) asking
+// mediaSSRC's sender for seqs again, packed as PID + bitmask pairs. seqs is
+// taken in order; each pair covers a PID and the 16 sequence numbers after it.
+func BuildGenericNACK(senderSSRC, mediaSSRC uint32, seqs []uint16, profileExtension bool) []byte {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj pjmedia_rtcp_build_rtcp_nack (func 10974: "report %zu lost packets:%s nack_type:%d, media_ssrc: %x"); RFC 4585 section 6.2.1
+	var fci []byte
+	for i := 0; i < len(seqs); {
+		pid := seqs[i]
+		var blp uint16
+		i++
+		for i < len(seqs) {
+			d := seqs[i] - pid
+			if d == 0 {
+				i++
+				continue
+			}
+			if d > 16 {
+				break
+			}
+			blp |= 1 << (d - 1)
+			i++
+		}
+		fci = binary.BigEndian.AppendUint16(fci, pid)
+		fci = binary.BigEndian.AppendUint16(fci, blp)
+	}
+	packet := make([]byte, 12, 12+len(fci))
+	packet[0] = 0x81
+	if profileExtension {
+		packet[0] |= 0x10
+	}
+	packet[1] = RtcpPtRtpfb
+	binary.BigEndian.PutUint16(packet[2:4], uint16((12+len(fci))/4-1))
+	binary.BigEndian.PutUint32(packet[4:8], senderSSRC)
+	binary.BigEndian.PutUint32(packet[8:12], mediaSSRC)
+	return append(packet, fci...)
 }

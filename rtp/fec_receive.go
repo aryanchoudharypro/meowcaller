@@ -88,6 +88,9 @@ type pendingRepair struct {
 // InboundFec holds inbound video packets behind a sequence gap and rebuilds lost ones from
 // repair packets. The zero value is ready to use. Times are milliseconds on any monotonic clock.
 type InboundFec struct {
+	// HoldMs replaces FecHoldMs when set: a receiver that asks for lost
+	// packets again (NACK) waits longer for them.
+	HoldMs      uint64
 	expected    uint16
 	hasExpected bool
 	held        []heldPacket
@@ -110,8 +113,8 @@ func fecDistance(from, to uint16) int16 {
 
 // Reset forgets the stream: the next packet starts a new one. Counters are kept.
 func (f *InboundFec) Reset() {
-	stats := f.stats
-	*f = InboundFec{stats: stats}
+	stats, hold := f.stats, f.HoldMs
+	*f = InboundFec{stats: stats, HoldMs: hold}
 }
 
 // TakeStats returns the counters and clears them.
@@ -133,7 +136,7 @@ func (f *InboundFec) Deadline() (uint64, bool) {
 			oldest = held.since
 		}
 	}
-	return oldest + FecHoldMs, true
+	return oldest + f.hold(), true
 }
 
 // Poll gives up on gaps whose hold ran out though nothing arrived since, and returns the
@@ -353,10 +356,17 @@ func (f *InboundFec) expire(now uint64, ready *[]ReleasedPacket) {
 		f.expected = first
 		f.drain(ready)
 	}
-	for len(f.pending) > 0 && now-minUint64(now, f.pending[0].since) >= FecHoldMs {
+	for len(f.pending) > 0 && now-minUint64(now, f.pending[0].since) >= f.hold() {
 		f.pending = f.pending[1:]
 		f.stats.RepairsInsufficient++
 	}
+}
+
+func (f *InboundFec) hold() uint64 {
+	if f.HoldMs > 0 {
+		return f.HoldMs
+	}
+	return FecHoldMs
 }
 
 func minUint64(a, b uint64) uint64 {
