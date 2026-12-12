@@ -23,9 +23,9 @@ func TestParseGroupCallReminderType(t *testing.T) {
 
 func TestBuildDuration(t *testing.T) {
 	creator := types.NewJID("1", types.HiddenUserServer)
-	n := BuildDuration(&DurationParams{CallID: "C1", CallCreator: creator, Peer: creator, Type: "1x1", AudioSeconds: 65, VideoSeconds: 0}, "r1")
+	n := BuildDuration(&DurationParams{CallID: "C1", CallCreator: creator, Peer: creator, Type: "1x1", AudioMs: 65000, VideoMs: 0}, "r1")
 	d := n.GetChildren()[0]
-	if n.Attrs["to"] != types.NewJID("", "call") || d.Tag != "duration" || d.Attrs["audio_duration"] != "65" || d.Attrs["type"] != "1x1" {
+	if n.Attrs["to"] != types.NewJID("", "call") || d.Tag != "duration" || d.Attrs["audio_duration"] != "65000" || d.Attrs["type"] != "1x1" {
 		t.Fatalf("unexpected %v", n)
 	}
 	if _, ok := d.Attrs["video_duration"]; ok {
@@ -43,10 +43,10 @@ func TestBuildDurationLeavesOutZeroDurations(t *testing.T) {
 			t.Fatalf("%s written for 0 s: %v", k, d.Attrs)
 		}
 	}
-	n = BuildDuration(&DurationParams{CallID: "C1", CallCreator: creator, Type: "1x1", AudioSeconds: 40, VideoSeconds: 12}, "r1")
+	n = BuildDuration(&DurationParams{CallID: "C1", CallCreator: creator, Type: "1x1", AudioMs: 40000, VideoMs: 12000}, "r1")
 	d = n.GetChildren()[0]
-	if d.Attrs["audio_duration"] != "40" || d.Attrs["video_duration"] != "12" {
-		t.Fatalf("durations = %v, want 40 and 12", d.Attrs)
+	if d.Attrs["audio_duration"] != "40000" || d.Attrs["video_duration"] != "12000" {
+		t.Fatalf("durations = %v, want 40000 and 12000", d.Attrs)
 	}
 }
 

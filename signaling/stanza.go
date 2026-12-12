@@ -323,6 +323,18 @@ type TerminateParams struct {
 	CallCreator   types.JID
 	Reason        *string // nil = absent
 	TargetDevices []types.JID
+	// Durations is the call's time so far; nil (or zero fields) for a call
+	// that never connected.
+	Durations *CallDurations
+}
+
+// CallDurations is a connected call's time in milliseconds, as WA's engine
+// reads it from its call info: the whole active time, the part without
+// video, and the part with video.
+type CallDurations struct {
+	ActiveMs uint32
+	AudioMs  uint32
+	VideoMs  uint32
 }
 
 // BuildTerminate builds <terminate> with optional reason and target <destination>.
@@ -341,6 +353,12 @@ func BuildTerminate(p *TerminateParams, log ...zerolog.Logger) waBinary.Node {
 	attrs := waBinary.Attrs{"call-id": p.CallID, "call-creator": p.CallCreator}
 	if p.Reason != nil {
 		attrs["reason"] = *p.Reason
+	}
+	if d := p.Durations; d != nil {
+		// Source of truth: WA Web VoIP wasm rEjXwUYzMaj make_and_send_terminate_impl (func 13633) copies call info call_active_duration, audio_duration and video_duration into the terminate; serialize_terminate (func 12332) writes duration, audio_duration and video_duration through the only-if-positive helper (func 12333).
+		putPositive(attrs, "duration", d.ActiveMs)
+		putPositive(attrs, "audio_duration", d.AudioMs)
+		putPositive(attrs, "video_duration", d.VideoMs)
 	}
 	var content []waBinary.Node
 	if len(p.TargetDevices) > 0 {
@@ -431,4 +449,11 @@ func callWrap(to types.JID, id *string, action waBinary.Node) waBinary.Node {
 		attrs["id"] = *id
 	}
 	return waBinary.Node{Tag: "call", Attrs: attrs, Content: []waBinary.Node{action}}
+}
+
+// putPositive sets attrs[key] to v unless v is 0.
+func putPositive(attrs waBinary.Attrs, key string, v uint32) {
+	if v > 0 {
+		attrs[key] = strconv.FormatUint(uint64(v), 10)
+	}
 }

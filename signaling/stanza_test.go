@@ -232,3 +232,23 @@ func TestBuildRejectAlwaysCarriesCount(t *testing.T) {
 		t.Fatalf("plain reject = %v, want count=0", plain.Attrs)
 	}
 }
+
+func TestBuildTerminateCarriesPositiveDurations(t *testing.T) {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj serialize_terminate (func 12332).
+	creator := types.NewJID("1", types.HiddenUserServer)
+	n := BuildTerminate(&TerminateParams{CallID: "C1", To: creator, CallCreator: creator,
+		Durations: &CallDurations{ActiveMs: 61000, AudioMs: 61000}})
+	term := n.GetChildren()[0]
+	if term.Attrs["duration"] != "61000" || term.Attrs["audio_duration"] != "61000" {
+		t.Fatalf("terminate attrs = %v", term.Attrs)
+	}
+	if _, ok := term.Attrs["video_duration"]; ok {
+		t.Fatalf("video_duration written for 0: %v", term.Attrs)
+	}
+	n = BuildTerminate(&TerminateParams{CallID: "C1", To: creator, CallCreator: creator})
+	for _, k := range []string{"duration", "audio_duration", "video_duration"} {
+		if _, ok := n.GetChildren()[0].Attrs[k]; ok {
+			t.Fatalf("%s on a terminate without durations", k)
+		}
+	}
+}

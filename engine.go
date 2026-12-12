@@ -1226,7 +1226,7 @@ func (e *engine) hangupWithReason(c *Call, reason string) error {
 	if m != nil {
 		to, creator = m.from, m.creator
 	}
-	term := signaling.BuildTerminate(&signaling.TerminateParams{CallID: c.id, To: to, CallCreator: creator})
+	term := signaling.BuildTerminate(&signaling.TerminateParams{CallID: c.id, To: to, CallCreator: creator, Durations: e.callDurations(m, c)})
 	if m != nil && !m.group && m.direction == CallDirectionOutgoing && !c.isPeerAccepted() {
 		// Nobody answered yet, so every device the offer rang is still ringing.
 		e.mu.Lock()
@@ -2882,28 +2882,47 @@ func (m *engineCall) videoDuration(now time.Time) time.Duration {
 	return d
 }
 
-// sendDuration reports a connected 1:1 call's audio and video time to the
-// call server, as WA's engine does at teardown (send_duration_msg_if_connected).
-func (e *engine) sendDuration(callID string, m *engineCall, call *Call) {
-	// Source of truth: wasm make_and_send_duration_msg (func 12623, call_signaling_sender.cc): only when a duration is above zero; type "1x1" ("genai" for AI calls, which we don't make).
+// callDurations is a connected call's time so far, split the way WA's engine
+// splits it: the part with our video on (never more than the whole) and the
+// rest. Nil when the call never connected.
+func (e *engine) callDurations(m *engineCall, call *Call) *signaling.CallDurations {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj wa_call_get_call_info_internal (func 12196): video_duration = min(video time, call_active_duration), audio_duration = call_active_duration - video_duration, all in milliseconds.
+	if m == nil || call == nil {
+		return nil
+	}
 	call.mu.Lock()
 	activeAt := call.activeAt
 	call.mu.Unlock()
 	if activeAt.IsZero() {
-		return
+		return nil
 	}
 	now := time.Now()
 	e.mu.Lock()
-	creator, video := m.creator, m.videoDuration(now)
+	video := m.videoDuration(now)
 	e.mu.Unlock()
-	audio := now.Sub(activeAt)
-	if audio < time.Second && video < time.Second {
+	active := now.Sub(activeAt)
+	video = min(video, active)
+	return &signaling.CallDurations{
+		ActiveMs: uint32(active / time.Millisecond),
+		AudioMs:  uint32((active - video) / time.Millisecond),
+		VideoMs:  uint32(video / time.Millisecond),
+	}
+}
+
+// sendDuration reports a connected 1:1 call's audio and video time to the
+// call server, as WA's engine does at teardown (send_duration_msg_if_connected).
+func (e *engine) sendDuration(callID string, m *engineCall, call *Call) {
+	// Source of truth: wasm make_and_send_duration_msg (func 12623, call_signaling_sender.cc): only when a duration is above zero; type "1x1" ("genai" for AI calls, which we don't make).
+	d := e.callDurations(m, call)
+	if d == nil || (d.AudioMs == 0 && d.VideoMs == 0) {
 		return
 	}
-	// ASSUMPTION: seconds, like WA Web's callInfo call/audio/video durations.
+	e.mu.Lock()
+	creator := m.creator
+	e.mu.Unlock()
 	node := signaling.BuildDuration(&signaling.DurationParams{
 		CallID: callID, CallCreator: creator, Peer: call.peer, Type: "1x1",
-		AudioSeconds: uint32(audio / time.Second), VideoSeconds: uint32(video / time.Second),
+		AudioMs: d.AudioMs, VideoMs: d.VideoMs,
 	}, e.nextCallNodeID())
 	go func() {
 		if err := e.transmitCallNode(context.Background(), node); err != nil {

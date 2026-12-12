@@ -229,10 +229,10 @@ func (e *engine) endLostCall(callID string) {
 		return
 	}
 	e.mu.Lock()
-	to, creator := m.from, m.creator
+	to, creator, call := m.from, m.creator, m.call
 	e.mu.Unlock()
 	reason := "media_rx_timeout"
-	term := signaling.BuildTerminate(&signaling.TerminateParams{CallID: callID, To: to, CallCreator: creator, Reason: &reason})
+	term := signaling.BuildTerminate(&signaling.TerminateParams{CallID: callID, To: to, CallCreator: creator, Reason: &reason, Durations: e.callDurations(m, call)})
 	term.Attrs["id"] = e.nextCallNodeID()
 	e.finishCall(callID, CallEndConnectionLost)
 	if err := e.transmitCallNode(context.Background(), term); err != nil {

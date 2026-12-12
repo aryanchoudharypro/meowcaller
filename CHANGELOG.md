@@ -7,6 +7,12 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling, engine — call time in milliseconds, also on the terminate — `implemented`
+
+- A terminate for a connected call now carries `duration`, `audio_duration` and `video_duration`, as WA Web's `make_and_send_terminate_impl` (wasm func 13633) copies them from its call info and `serialize_terminate` (func 12332) writes each above 0. Sent on hang up and on a lost call.
+- The values, and the `<duration>` stanza's, are milliseconds, not seconds: WA's call info holds `call_active_duration` in ms (`WAWebCallTimer` divides it by 1000) and `wa_call_get_call_info_internal` (func 12196) splits it into `video_duration` (capped at the whole) and `audio_duration` (the rest), which `end_call_no_msg_internal` (func 12467) sends unchanged. Audio time was the whole call before; it is now the part without video. `DurationParams` fields are now `AudioMs`/`VideoMs`.
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine — ended group call offers end the joinable call — `implemented`
 
 - The whatsmeow fork (614fc4a) now passes an ended group call offer that carries `<terminate_hint>` on as `CallOffer{Ended: true}`, as WA Web's `preprocess_offer_for_ended_call` (wasm func 13712) updates the joinable call log from it. The engine never rings for it and drops the call from `JoinableCalls`. Unit test passes; NOT VALIDATED live.
