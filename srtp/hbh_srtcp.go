@@ -10,39 +10,48 @@ import (
 // bandwidth feedback for the client's uplink), protected hop by hop under keys
 // derived from the relay block's <hbh_key>, not under the call's e2e keys.
 //
-// WA Web's derive_hbh_srtp_key (voip wasm function 11666 in the 2026-11 build)
-// runs two HKDF-SHA256 steps over the two halves of the hop-by-hop key, with
-// labels picked by index from a ten-entry table (wasm memory 0x152ca4):
-//
-//	2/3 "hbh srtcp salt" / "hbh srtcp key"
-//	4/5 "hbh srtp salt" / "hbh srtp key"
-//	6/7 "uplink hbh srtcp salt" / "uplink hbh srtcp key"
-//	8/9 "downlink hbh srtcp salt" / "downlink hbh srtcp key"
-//
-// For a 1:1 call it derives three SRTCP keys: 2/3, 6/7 and 8/9. Each 30-byte
-// result is a libsrtp AES_CM_128_HMAC_SHA1_80 master key and salt.
-//
-// The halves: copy_relay_info (wasm function 13657) keeps the decoded 30-byte
-// <hbh_key> as a 14-byte master salt (bytes 0..14) followed by a 16-byte master
-// key (bytes 14..30), and derive_hbh_srtp_key (11216, via wa_sfu_kdf 11245)
-// runs HKDF(salt 32 zero bytes, ikm master salt, info "<x> salt") to 32 bytes,
-// then HKDF(that, ikm master key, info "<x> key") to 30. whatsapp-rust splits
-// the key 16/14 instead (srtp/hbh.go, pinned by its KAT); no relay packet
-// ever authenticated under that split (3143 rejected in one tester's logs,
-// 2026-11). NOT VALIDATED against a live relay: the WA split is tried first,
-// the earlier guesses after it; the caller keeps the first that authenticates.
+// WA Web's derive_hbh_srtp_key (voip wasm, via wa_sfu_kdf) runs two
+// HKDF-SHA256 steps over the two halves of the 30-byte hop-by-hop key, which
+// copy_relay_info keeps as a 14-byte master salt (bytes 0..14) followed by a
+// 16-byte master key (bytes 14..30): HKDF(salt 32 zero bytes, ikm master
+// salt, info "<x> salt") to 32 bytes, then HKDF(that, ikm master key, info
+// "<x> key") to 30, a libsrtp AES_CM_128_HMAC_SHA1_80 master key and salt.
+// recreate_and_setup_hbh_srtcp keys the relay's RTCP to us with "downlink hbh
+// srtcp" and ours to it with "uplink hbh srtcp" when a media setting is on,
+// and both ways with plain "hbh srtcp" when it is off. Which one the setting
+// picked is learnt from the relay's first RTCP: the keying it authenticates
+// under says how to key what we send back.
 
-// HbhSrtcpVariant is one candidate keying for the relay's RTCP.
+// HbhSrtcpVariant is one keying for the relay's RTCP to us, with the keying
+// for ours to the relay that goes with it.
 type HbhSrtcpVariant struct {
-	// Name says which labels and half order produced Keys, for the log.
+	// Name is "downlink" or "plain", for the log.
 	Name string
-	Keys E2eSrtpKeys
+	// Keys open the relay's RTCP; SendKeys protect ours to it.
+	Keys     E2eSrtpKeys
+	SendKeys E2eSrtpKeys
 }
 
-var hbhSrtcpLabels = []struct{ name, salt, key string }{
-	{"downlink", "downlink hbh srtcp salt", "downlink hbh srtcp key"},
-	{"plain", "hbh srtcp salt", "hbh srtcp key"},
-	{"uplink", "uplink hbh srtcp salt", "uplink hbh srtcp key"},
+// hbhSrtcpPairs is each receive label with the send label WA pairs it with,
+// best first.
+var hbhSrtcpPairs = []struct{ name, recv, send string }{
+	{"downlink", "downlink hbh srtcp", "uplink hbh srtcp"},
+	{"plain", "hbh srtcp", "hbh srtcp"},
+}
+
+// deriveHbhSrtcpKeys runs WA's two-step KDF for one label over hbhKey (30
+// bytes) and expands the result into SRTCP session keys.
+func deriveHbhSrtcpKeys(hbhKey []byte, label string) (E2eSrtpKeys, error) {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj copy_relay_info (func 13657: salt = bytes 0..14, key = 14..30), derive_hbh_srtp_key (func 11216) and wa_sfu_kdf (func 11245)
+	salt, err := util.HKDFSHA256(make([]byte, 32), hbhKey[0:14], []byte(label+" salt"), 32)
+	if err != nil {
+		return E2eSrtpKeys{}, err
+	}
+	master, err := util.HKDFSHA256(salt, hbhKey[14:30], []byte(label+" key"), 30)
+	if err != nil {
+		return E2eSrtpKeys{}, err
+	}
+	return deriveSessionKeysFromMasterLabels(master, 0x03, 0x04, 0x05)
 }
 
 // HbhKeyBytes returns the 30-byte hop-by-hop key from an <hbh_key> node's
@@ -61,40 +70,26 @@ func HbhKeyBytes(content []byte) []byte {
 	return nil
 }
 
-// HbhSrtcpReceiveCandidates derives every candidate keying for the relay's
-// hop-by-hop RTCP from an <hbh_key> (raw 30 bytes or its base64). It returns
-// nil for anything else.
+// HbhSrtcpReceiveCandidates derives the keyings WA may use for the relay's
+// hop-by-hop RTCP from an <hbh_key> (raw 30 bytes or its base64): downlink
+// (sending with uplink), then plain. It returns nil for anything else.
 func HbhSrtcpReceiveCandidates(hbhKey []byte) []HbhSrtcpVariant {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj recreate_and_setup_hbh_srtcp (receive downlink + send uplink when the media setting is on, plain "hbh srtcp" both ways when off)
 	hbhKey = HbhKeyBytes(hbhKey)
 	if hbhKey == nil {
 		return nil
 	}
 	var out []HbhSrtcpVariant
-	// Which bytes feed the salt step and which the key step, best first.
-	splits := []struct {
-		suffix    string
-		salt, key []byte
-	}{
-		{"", hbhKey[0:14], hbhKey[14:30]},
-		{"/rust", hbhKey[16:30], hbhKey[0:16]},
-		{"/swapped", hbhKey[0:16], hbhKey[16:30]},
-	}
-	for _, split := range splits {
-		for _, labels := range hbhSrtcpLabels {
-			salt, err := util.HKDFSHA256(make([]byte, 32), split.salt, []byte(labels.salt), 32)
-			if err != nil {
-				continue
-			}
-			master, err := util.HKDFSHA256(salt, split.key, []byte(labels.key), 30)
-			if err != nil {
-				continue
-			}
-			keys, err := deriveSessionKeysFromMasterLabels(master, 0x03, 0x04, 0x05)
-			if err != nil {
-				continue
-			}
-			out = append(out, HbhSrtcpVariant{Name: labels.name + split.suffix, Keys: keys})
+	for _, pair := range hbhSrtcpPairs {
+		recv, err := deriveHbhSrtcpKeys(hbhKey, pair.recv)
+		if err != nil {
+			continue
 		}
+		send, err := deriveHbhSrtcpKeys(hbhKey, pair.send)
+		if err != nil {
+			continue
+		}
+		out = append(out, HbhSrtcpVariant{Name: pair.name, Keys: recv, SendKeys: send})
 	}
 	return out
 }

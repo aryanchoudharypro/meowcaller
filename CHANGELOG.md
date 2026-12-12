@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### srtp — relay (hop-by-hop) SRTCP keys follow WA only — `implemented`
+
+- `HbhSrtcpReceiveCandidates` now derives only WA's split (salt bytes 0..14, key 14..30, per `copy_relay_info` / `derive_hbh_srtp_key`) and WA's pairs: receive "downlink hbh srtcp" with send "uplink hbh srtcp", or "hbh srtcp" both ways (`recreate_and_setup_hbh_srtcp`). Each candidate carries its `SendKeys`. The whatsapp-rust 16/14 split guesses are gone, and `srtp/hbh.go` (`DeriveHbhSrtpKeyUplink/Downlink`, `KeyingFromHbhKey*`, the unused hbh RTP helpers and their whatsapp-rust KAT) is deleted. Unit test passes; NOT VALIDATED live.
+
 ### engine — group roster self check and ringing upgrades — `implemented`
 
 - "Are we connected" in a group roster now matches this device, not just our account: when the roster lists the account's devices in the call, ours must be among them, so our phone answering no longer counts as us (heartbeat, accept retry, mute recipients, lonely timer). A roster entry without devices still counts as us. Unit test passes; NOT VALIDATED live.
