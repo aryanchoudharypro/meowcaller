@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — group roster self check and ringing upgrades — `implemented`
+
+- "Are we connected" in a group roster now matches this device, not just our account: when the roster lists the account's devices in the call, ours must be among them, so our phone answering no longer counts as us (heartbeat, accept retry, mute recipients, lonely timer). A roster entry without devices still counts as us. Unit test passes; NOT VALIDATED live.
+- An incoming group call still ringing (a 1:1 offer upgraded to a group call before it was answered, or a group offer whose relay and key came early) no longer starts media; Answer starts it, as WA holds such a call (`handle_pending_call_group_update`, `is_upgraded_group_call_before_connected`). Unit test passes; NOT VALIDATED live.
+
 ### engine — ask for lost audio and video again, keyframe on a freeze — `implemented`
 
 - Gaps in the peer's audio and camera streams of a 1:1 call are asked for again with RTCP generic NACKs (e2e SRTCP, like our PLI), as WA's engine does under `enable_hbh_nack_audio` / `enable_hbh_nack_video`: first after a short reorder wait (20 ms audio, 10 ms video), then every 100 ms, at most 3 (audio) or 2 (video) times, at most `options.audio_nack_max_seq_req` (10) per request, and not past `rc.audio_nack_max_jb_delay` (700 ms) for audio. Audio is only asked for when the app takes Opus packets (`OpusPacketSink`): only its jitter buffer can play a late packet.

@@ -75,6 +75,15 @@ func (e *engine) maybeStartMedia(callID string) {
 		e.mu.Unlock()
 		return
 	}
+	if m.group && m.direction == CallDirectionIncoming && m.call != nil && m.call.State() == CallPhaseRinging {
+		// An incoming group call still ringing (a 1:1 offer upgraded to a group
+		// call, or a group offer whose relay and key came early) waits for Answer, as
+		// WA's engine holds it (handle_pending_call_group_update,
+		// is_upgraded_group_call_before_connected). Answer starts the media.
+		e.mu.Unlock()
+		e.c.log.Debug().Str("call_id", callID).Msg("media waits until the ringing call is answered")
+		return
+	}
 	keyPending := m.group && (m.link || m.voiceChat) && !m.hasGroupEpoch
 	if m.group && (!keyPending && (!m.hasGroupEpoch || len(m.groupRawEpoch) != 32) ||
 		m.groupUpdate == nil || m.groupUpdate.Relay == nil) {

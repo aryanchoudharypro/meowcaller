@@ -713,7 +713,27 @@ func selfConnected(update groupCallUpdate, selfLID string) bool {
 		return false
 	}
 	for _, participant := range update.Participants {
-		if participant.State == "connected" && participant.JID.User == self.User {
+		if participant.State == "connected" && isOwnDeviceIn(participant, self) {
+			return true
+		}
+	}
+	return false
+}
+
+// isOwnDeviceIn reports whether participant is this device: our account, and
+// when the roster names the account's devices in the call, ours among them.
+// Another device of ours (the phone) answering is not us being in the call.
+// A roster entry that lists no devices is taken as ours, as before.
+func isOwnDeviceIn(participant groupCallParticipant, self types.JID) bool {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj group roster self check (participant device list vs own device; post_process_group_info "self is not connected or terminated, retry accept")
+	if participant.JID.User != self.User {
+		return false
+	}
+	if len(participant.Devices) == 0 {
+		return true
+	}
+	for _, device := range participant.Devices {
+		if device.JID.Device == self.Device {
 			return true
 		}
 	}
