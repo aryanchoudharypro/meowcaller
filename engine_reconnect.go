@@ -143,7 +143,7 @@ func (e *engine) redialRelays(ctx context.Context, callID string, ch *relayFanou
 			replacement, allocate, err = e.connectOneRelay(ctx, epRelay, ep, streamSsrcs, screen)
 		} else {
 			// A group allocation is relay state the keepalive re-sends itself.
-			replacement, err = e.dialRelay(ctx, ep)
+			replacement, err = e.dialRelay(ctx, epRelay, ep)
 		}
 		if err != nil {
 			e.c.log.Warn().Err(err).Str("call_id", callID).Str("relay_name", name).Msg("relay redial failed")

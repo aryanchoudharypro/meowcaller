@@ -3,12 +3,14 @@ package meowcaller
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"math"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -326,7 +328,7 @@ func (e *engine) latestGroupRelay(callID string, inbound bool) *relayData {
 // NOT VALIDATED: live-relay only.
 func (e *engine) connectOneRelay(ctx context.Context, rd *relayData, ep *relayEndpoint, streamSsrcs [9]uint32, screen stun.WasmScreenShareStream) (*relay.RelayMediaChannel, []byte, error) {
 	log := e.c.log
-	ch, err := e.dialRelay(ctx, ep)
+	ch, err := e.dialRelay(ctx, rd, ep)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -366,64 +368,201 @@ func (e *engine) connectOneRelay(ctx context.Context, rd *relayData, ep *relayEn
 }
 
 // dialRelay opens the relay DataChannel for a single endpoint without
-// allocating on it.
-//
-// NOT VALIDATED: live-relay only.
-func (e *engine) dialRelay(ctx context.Context, ep *relayEndpoint) (*relay.RelayMediaChannel, error) {
+// allocating on it. It tries the endpoint's addresses in WA Web's order (see
+// relayDialTargets), each started relayDialStagger after the one before
+// unless a channel is already open, and keeps the first that opens.
+func (e *engine) dialRelay(ctx context.Context, rd *relayData, ep *relayEndpoint) (*relay.RelayMediaChannel, error) {
 	log := e.c.log
 	if ep == nil || len(ep.addresses) == 0 {
 		return nil, fmt.Errorf("relay has no usable endpoint")
 	}
-	addr := &net.UDPAddr{IP: net.ParseIP(ep.addresses[0].ipv4), Port: int(ep.addresses[0].port)}
-	log.Info().Str("relay_name", ep.relayName).Str("addr", addr.String()).Msg("connecting media transport to relay")
+	targets := relayDialTargets(rd, ep)
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("relay %s has no parseable address", ep.relayName)
+	}
+	log.Info().Str("relay_name", ep.relayName).Str("addr", targets[0].addr.String()).Int("targets", len(targets)).
+		Bool("dtls_server", targets[0].dtlsServer).Msg("connecting media transport to relay")
 	e.c.diag.Emit("relay", map[string]any{
 		"event": "endpoint", "relay_name": ep.relayName,
 		"ipv4": ep.addresses[0].ipv4, "port": ep.addresses[0].port, "token_id": ep.tokenID,
-		"plain_udp": ep.plainUDP,
+		"plain_udp": ep.plainUDP, "targets": len(targets), "ipv6": len(ep.ipv6),
 	})
 
+	dialCtx, cancel := context.WithTimeout(ctx, relayDialTimeout)
+	defer cancel()
 	type result struct {
-		ch  *relay.RelayMediaChannel
-		err error
+		target relayDialTarget
+		ch     *relay.RelayMediaChannel
+		err    error
 	}
-	done := make(chan result, 1)
-	go func() {
-		if ep.plainUDP {
-			ch, err := relay.ConnectRelayUDP(addr, relay.WithLogger(log))
-			done <- result{ch, err}
-			return
-		}
-		ch, err := relay.ConnectRelayMedia(addr, relay.WithLogger(log))
-		done <- result{ch, err}
-	}()
-	var ch *relay.RelayMediaChannel
-	select {
-	case r := <-done:
-		if r.err != nil {
-			return nil, fmt.Errorf("relay connect: %w", r.err)
-		}
-		ch = r.ch
-	case <-time.After(12 * time.Second):
+	results := make(chan result, len(targets))
+	started := 0
+	start := func() {
+		t := targets[started]
+		started++
 		go func() {
-			if r := <-done; r.ch != nil {
-				_ = r.ch.Close()
-			}
+			ch, err := e.dialRelayTarget(dialCtx, rd, ep, t)
+			results <- result{t, ch, err}
 		}()
-		return nil, fmt.Errorf("relay connect timed out (DTLS/SCTP didn't complete)")
-	case <-ctx.Done():
-		go func() {
-			if r := <-done; r.ch != nil {
-				_ = r.ch.Close()
+	}
+	start()
+	stagger := time.NewTimer(relayDialStagger)
+	defer stagger.Stop()
+	var firstErr error
+	failed := 0
+	for {
+		select {
+		case r := <-results:
+			if r.err == nil {
+				cancel()
+				go func(left int) {
+					for range left {
+						if r := <-results; r.ch != nil {
+							_ = r.ch.Close()
+						}
+					}
+				}(started - failed - 1)
+				if r.ch.IsRaw() {
+					log.Info().Str("relay_name", ep.relayName).Str("addr", r.target.addr.String()).Msg("relay plain UDP path open (native relay block)")
+				} else {
+					log.Info().Str("relay_name", ep.relayName).Str("addr", r.target.addr.String()).
+						Bool("dtls_server", r.target.dtlsServer).Msg("relay DataChannel open")
+				}
+				return r.ch, nil
 			}
-		}()
-		return nil, ctx.Err()
+			failed++
+			log.Debug().Err(r.err).Str("relay_name", ep.relayName).Str("addr", r.target.addr.String()).
+				Bool("dtls_server", r.target.dtlsServer).Msg("relay dial target failed")
+			if firstErr == nil {
+				firstErr = r.err
+			}
+			if started < len(targets) {
+				start()
+				if !stagger.Stop() {
+					select {
+					case <-stagger.C:
+					default:
+					}
+				}
+				stagger.Reset(relayDialStagger)
+			} else if failed == started {
+				return nil, fmt.Errorf("relay connect: %w", firstErr)
+			}
+		case <-stagger.C:
+			if started < len(targets) {
+				start()
+				stagger.Reset(relayDialStagger)
+			}
+		case <-dialCtx.Done():
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("relay connect timed out (DTLS/SCTP didn't complete)")
+		}
 	}
-	if ch.IsRaw() {
-		log.Info().Str("relay_name", ep.relayName).Msg("relay plain UDP path open (native relay block)")
-	} else {
-		log.Info().Str("relay_name", ep.relayName).Msg("relay DataChannel open")
+}
+
+const (
+	// relayDialTimeout bounds one relay's whole dial, every target included.
+	relayDialTimeout = 12 * time.Second
+	// relayDialStagger is how long a dial target gets on its own before the
+	// next one starts alongside it.
+	relayDialStagger = time.Second
+	// trueWebClientRelayPort is the relay port WA Web's DataChannel transport
+	// dials in place of the one the relay block names.
+	trueWebClientRelayPort = 3480
+)
+
+// relayDialTarget is one way to reach a relay: an address and our DTLS role.
+type relayDialTarget struct {
+	addr       *net.UDPAddr
+	dtlsServer bool
+}
+
+// relayDialTargets lists the ways to reach ep, best first. A DTLS relay is
+// dialed on WA Web's own relay port 3480 first, then on the port the relay
+// block names (the one meowcaller always used, kept as the fallback). When
+// the call's settings put the relays in edgeray DTLS active mode, the server
+// role comes first and the client role follows as a fallback. IPv4 comes
+// before IPv6. A plain-UDP (native) relay is dialed only on its own port.
+func relayDialTargets(rd *relayData, ep *relayEndpoint) []relayDialTarget {
+	// Source of truth: WA Web WAWebVoipSctpWarmStandby portOverride -> SctpConnectionConfig.TRUE_WEB_CLIENT_RELAY_PORT (3480) unless WAWebVoipGatingUtils.shouldUseOriginalRelayPort (justknob 1929 and not win hybrid plus); WAWebVoipSctpDataChannelThreadManager setRemoveRelayPortOverride(shouldUseOriginalRelayPort()).
+	var addrs []netip.AddrPort
+	for _, a := range ep.addresses {
+		if ip, err := netip.ParseAddr(a.ipv4); err == nil {
+			addrs = append(addrs, netip.AddrPortFrom(ip, a.port))
+		}
 	}
-	return ch, nil
+	addrs = append(addrs, ep.ipv6...)
+	roles := []bool{false}
+	if !ep.plainUDP && rd != nil && rd.edgerayDTLSActive {
+		roles = []bool{true, false}
+	}
+	var out []relayDialTarget
+	seen := map[string]bool{}
+	for _, server := range roles {
+		for _, ap := range addrs {
+			try := []uint16{ap.Port()}
+			if !ep.plainUDP {
+				try = []uint16{trueWebClientRelayPort, ap.Port()}
+			}
+			for _, port := range try {
+				addr := netip.AddrPortFrom(ap.Addr(), port)
+				key := fmt.Sprintf("%t/%s", server, addr)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				out = append(out, relayDialTarget{addr: net.UDPAddrFromAddrPort(addr), dtlsServer: server})
+			}
+		}
+	}
+	return out
+}
+
+// dialRelayTarget opens one relay channel to one dial target.
+func (e *engine) dialRelayTarget(ctx context.Context, rd *relayData, ep *relayEndpoint, t relayDialTarget) (*relay.RelayMediaChannel, error) {
+	opts := []relay.Option{relay.WithLogger(e.c.log)}
+	if ep.plainUDP {
+		return relay.ConnectRelayUDP(t.addr, opts...)
+	}
+	if t.dtlsServer {
+		opts = append(opts, relay.WithDTLSServer(relayICEUsername(rd, ep), rd.relayKeyASCII))
+	}
+	return relay.ConnectRelayMediaContext(ctx, t.addr, opts...)
+}
+
+// relayICEUsername is the relay's ICE username: its auth token when it has
+// one, else its token.
+func relayICEUsername(rd *relayData, ep *relayEndpoint) string {
+	// Source of truth: WA Web WAWebVoipRelayConnectionUtils sets a=ice-ufrag to authToken ?? token.
+	var tok []byte
+	if ep.authTokenID != 0 && int(ep.authTokenID) < len(rd.authTokens) {
+		tok = rd.authTokens[ep.authTokenID]
+	}
+	if tok == nil && int(ep.tokenID) < len(rd.relayTokens) {
+		tok = rd.relayTokens[ep.tokenID]
+	}
+	// ASSUMPTION: WA Web's token strings are the token bytes as text when they
+	// already are ICE characters, else base64; wrong if the wasm hands JS
+	// another encoding, in which case the server-role dial fails and the
+	// client-role fallback still connects.
+	if isICEChars(tok) {
+		return string(tok)
+	}
+	return base64.StdEncoding.EncodeToString(tok)
+}
+
+func isICEChars(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for _, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/') {
+			return false
+		}
+	}
+	return true
 }
 
 // rebindGroupRelay moves the call's transport onto the relay a group
@@ -453,7 +592,7 @@ func (e *engine) rebindGroupRelay(ctx context.Context, ch *relayFanout, bound []
 	}
 	e.c.log.Info().Str("call_id", update.CallID).Str("relay_name", target.relayName).
 		Msg("group allocation moved to a relay this call is not bound to; redialing")
-	replacement, err := e.dialRelay(ctx, &target)
+	replacement, err := e.dialRelay(ctx, nil, &target)
 	if err != nil {
 		return bound, err
 	}

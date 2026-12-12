@@ -74,6 +74,9 @@ type VoipSettings struct {
 	// CallerTimeout mirrors options.caller_timeout: seconds an outgoing 1:1
 	// call rings before the caller gives up; 0 if absent.
 	CallerTimeout int
+	// EdgerayDTLSActive mirrors options.enable_edgeray_dtls_active_mode: the
+	// relay starts the DTLS handshake itself, so we take the server role.
+	EdgerayDTLSActive bool
 }
 
 // MaxAudioRate is the highest audio sampling rate these settings let a call
@@ -176,6 +179,7 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 			DisableP2P            flexString  `json:"disable_p2p"`
 			EnableWebP2P          flexString  `json:"enable_web_p2p"`
 			CallerTimeout         flexString  `json:"caller_timeout"`
+			EdgerayDTLSActive     flexString  `json:"enable_edgeray_dtls_active_mode"`
 		} `json:"options"`
 		AudioInit struct {
 			DriverSamplingRateMax flexString `json:"driver_sampling_rate_max"`
@@ -213,6 +217,7 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 		DisableP2P:             settingIsOn(string(doc.Options.DisableP2P)),
 		EnableWebP2P:           settingIsOn(string(doc.Options.EnableWebP2P)),
 		CallerTimeout:          atoiOrZero(string(doc.Options.CallerTimeout)),
+		EdgerayDTLSActive:      settingIsOn(string(doc.Options.EdgerayDTLSActive)),
 	}
 	lg.Debug().
 		Bool("use_mlow_codec_v1", vs.UseMlowCodecV1).

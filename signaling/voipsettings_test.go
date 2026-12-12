@@ -60,3 +60,17 @@ func TestHighQualityAudioSettingsAreReported(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestParseVoipSettingsEdgerayDTLSActive(t *testing.T) {
+	vs, err := ParseVoipSettings([]byte(`{"options":{"enable_edgeray_dtls_active_mode":"1"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !vs.EdgerayDTLSActive {
+		t.Fatal("enable_edgeray_dtls_active_mode=1 not read")
+	}
+	vs, _ = ParseVoipSettings([]byte(`{"options":{}}`))
+	if vs.EdgerayDTLSActive {
+		t.Fatal("absent flag read as on")
+	}
+}

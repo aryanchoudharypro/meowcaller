@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strconv"
@@ -162,7 +163,10 @@ type engineCall struct {
 	started        bool
 	// p2pSettings are this call's server P2P gates and p2pConn its direct
 	// path attempt, if one runs.
-	p2pSettings       p2p.VoipSettings
+	p2pSettings p2p.VoipSettings
+	// edgerayDTLSActive is the latest voip_settings
+	// options.enable_edgeray_dtls_active_mode, copied onto each relay block.
+	edgerayDTLSActive bool
 	p2pConn           *p2p.Conn
 	cancel            context.CancelFunc // tears down this call's media goroutine
 	waitingRoomCancel context.CancelFunc
@@ -1249,6 +1253,7 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 		e.mu.Unlock()
 		return
 	}
+	rd.edgerayDTLSActive = m.edgerayDTLSActive
 	m.relay = rd
 	if !rd.peerJID.IsEmpty() {
 		peerLID = rd.peerJID.String()
@@ -1678,6 +1683,10 @@ func (e *engine) applyVoipSettingsCodec(m *engineCall, node *waBinary.Node, call
 			m.localCodec = selectAudioCodec(vs)
 			m.maxAudioRate = vs.MaxAudioRate()
 			m.p2pSettings = p2p.VoipSettings{DisableP2P: vs.DisableP2P, EnableWebP2P: vs.EnableWebP2P}
+			m.edgerayDTLSActive = vs.EdgerayDTLSActive
+			if m.relay != nil {
+				m.relay.edgerayDTLSActive = vs.EdgerayDTLSActive
+			}
 			e.applyCallerTimeout(m, vs.CallerTimeout, callID)
 			e.lastMaxAudioRate = m.maxAudioRate
 			if m.call != nil {
@@ -2559,8 +2568,11 @@ type relayEndpoint struct {
 	authTokenID uint32
 	isFNA       bool
 	addresses   []relayAddress
-	te2         []byte // the raw 6-byte <te2> address
-	c2rRTTMs    uint32 // server-measured client-to-relay RTT; 0 = absent
+	// ipv6 holds the relay's IPv6 addresses (18-byte <te2> entries with the
+	// same relay_id), dialed after the IPv4 ones as WA Web adds both.
+	ipv6     []netip.AddrPort
+	te2      []byte // the raw 6-byte <te2> address
+	c2rRTTMs uint32 // server-measured client-to-relay RTT; 0 = absent
 	// plainUDP: the relay block was set up for the native transport (it has
 	// te2 entries with a protocol attribute), so dial over plain UDP.
 	plainUDP bool
@@ -2569,8 +2581,12 @@ type relayEndpoint struct {
 type relayData struct {
 	relayKeyASCII []byte   // raw <key> content — the STUN MESSAGE-INTEGRITY key
 	relayTokens   [][]byte // indexed <token id=…>
+	authTokens    [][]byte // indexed <auth_token id=…>
 	endpoints     []relayEndpoint
-	peerJID       types.JID
+	// edgerayDTLSActive is the call's voip_settings
+	// options.enable_edgeray_dtls_active_mode: the relays start DTLS.
+	edgerayDTLSActive bool
+	peerJID           types.JID
 	// hbhKey is the raw <hbh_key>: the key the relay's own RTCP to us is
 	// protected under (see srtp.HbhSrtcpReceiveCandidates).
 	hbhKey []byte
@@ -2687,8 +2703,10 @@ func parseRelayData(node *waBinary.Node) *relayData {
 		rd.hbhKey = bytes.Clone(nodeBytes(hbh))
 	}
 
+	rd.authTokens = parseIndexedTokens(node, "auth_token")
 	kids := node.GetChildren()
 	peerPID := node.AttrGetter().String("peer_pid")
+	var v6 []*waBinary.Node
 	for i := range kids {
 		child := &kids[i]
 		if child.Tag == "participant" && peerPID != "" && child.AttrGetter().String("pid") == peerPID {
@@ -2699,7 +2717,11 @@ func parseRelayData(node *waBinary.Node) *relayData {
 			continue
 		}
 		ab := nodeBytes(child)
-		if len(ab) != 6 { // IPv4:port only (IPv6 endpoints skipped)
+		if len(ab) == 18 {
+			v6 = append(v6, child)
+			continue
+		}
+		if len(ab) != 6 {
 			continue
 		}
 		ep := relayEndpoint{
@@ -2717,6 +2739,7 @@ func parseRelayData(node *waBinary.Node) *relayData {
 		}
 		rd.endpoints = append(rd.endpoints, ep)
 	}
+	attachIPv6Relays(rd, v6)
 	// Native-transport relay blocks list each relay twice, once with
 	// protocol="1"; WA Web style blocks carry domain_name instead. Seen live:
 	// on every native-style block DTLS completed and SCTP never did, while a
@@ -2727,6 +2750,30 @@ func parseRelayData(node *waBinary.Node) *relayData {
 		}
 	}
 	return rd
+}
+
+// attachIPv6Relays adds each 18-byte (IPv6:port) <te2> to the IPv4 endpoint
+// of the same relay. An IPv6-only relay is left out: the allocate names the
+// relay by its IPv4 endpoint.
+func attachIPv6Relays(rd *relayData, entries []*waBinary.Node) {
+	// Source of truth: WA Web WAWebVoipRelayConnectionUtils extractRelayConnectionMap adds an isIPv6 connection for every relay address with ipv6 and port_v6, next to its ipv4 one, with the same token, auth token and key.
+	for _, child := range entries {
+		ab := nodeBytes(child)
+		ip, ok := netip.AddrFromSlice(ab[:16])
+		if !ok {
+			continue
+		}
+		addr := netip.AddrPortFrom(ip, binary.BigEndian.Uint16(ab[16:18]))
+		relayID := attrUint(child, "relay_id")
+		name := child.AttrGetter().String("relay_name")
+		for i := range rd.endpoints {
+			ep := &rd.endpoints[i]
+			if ep.relayID != relayID || (name != "" && ep.relayName != name) || slices.Contains(ep.ipv6, addr) {
+				continue
+			}
+			ep.ipv6 = append(ep.ipv6, addr)
+		}
+	}
 }
 
 func relayBlockIsNative(node *waBinary.Node) bool {

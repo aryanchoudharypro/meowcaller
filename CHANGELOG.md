@@ -7,6 +7,13 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### relay — relays dialed like WA Web (port 3480, IPv6, edgeray DTLS role) — `implemented`
+
+- A DTLS relay is dialed on port 3480 first, the port WA Web's DataChannel transport uses in place of the relay block's own (`TRUE_WEB_CLIENT_RELAY_PORT`, unless justknob 1929 asks for the original port), then on the offered port as before. Each next target starts 1 s after the last unless a channel is already open; the first to open wins.
+- 18-byte `<te2>` entries (IPv6:port) are kept on the IPv4 endpoint of the same relay and dialed after the IPv4 ones, as WA Web's `extractRelayConnectionMap` adds both. IPv6-only relays are still left out (the allocate names the relay by its IPv4 endpoint).
+- `options.enable_edgeray_dtls_active_mode` in voip_settings makes us the DTLS server (WA Web sets the relay's SDP to `a=setup:active`), after an ICE binding request signed with the relay key (username: auth token, else token) so the relay knows where to send its ClientHello; the client role stays as the fallback. New `relay.ConnectRelayMediaContext` and `relay.WithDTLSServer`.
+- Loopback tests: a fake active relay completes DTLS/SCTP against the server role; a silent relay gives up when the context ends. NOT VALIDATED live.
+
 ### signaling — preaccept without encopt — `implemented`
 
 - `BuildPreaccept` no longer writes `<encopt keygen="2">`. WA Web's `serialize_preaccept` (wasm func 12328) writes audio, video, capability and screen info only; its encopt writer (func 12291) is called from the offer, accept and rekey serializers, never from the preaccept. Unit tests pass; NOT VALIDATED live.

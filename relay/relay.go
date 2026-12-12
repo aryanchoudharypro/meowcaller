@@ -1,14 +1,21 @@
 package relay
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"net"
+	"sync"
+	"time"
 
 	"github.com/pion/datachannel"
 	"github.com/pion/dtls/v3"
 	"github.com/pion/dtls/v3/pkg/crypto/selfsign"
 	"github.com/pion/logging"
 	"github.com/pion/sctp"
+	"github.com/pion/stun/v4"
 	"github.com/rs/zerolog"
 )
 
@@ -163,42 +170,72 @@ func (c *RelayMediaChannel) Recv(buf []byte) (int, error) {
 func ConnectRelayMedia(relayAddr *net.UDPAddr, opts ...Option) (*RelayMediaChannel, error) {
 	// NOT VALIDATED: no vector exists for the live transport; exercised only against a real relay.
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/src/voip/transport.rs#L136-L195
+	return ConnectRelayMediaContext(context.Background(), relayAddr, opts...)
+}
+
+// ConnectRelayMediaContext is ConnectRelayMedia that gives up, and frees its
+// socket, when ctx ends before the DataChannel is open.
+func ConnectRelayMediaContext(ctx context.Context, relayAddr *net.UDPAddr, opts ...Option) (*RelayMediaChannel, error) {
+	// NOT VALIDATED: no vector exists for the live transport; exercised only against a real relay.
+	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/src/voip/transport.rs#L136-L195
 	cfg := resolveConfig(opts)
 	lg := cfg.log
-	lg.Debug().Str("relay_addr", relayAddr.String()).Msg("connecting relay media stack")
+	lg.Debug().Str("relay_addr", relayAddr.String()).Bool("dtls_server", cfg.dtlsServer).Msg("connecting relay media stack")
 	// Roll back already-allocated resources if a later step fails.
 	var cleanup []func() error
 	fail := func(err error) (*RelayMediaChannel, error) {
 		for i := len(cleanup) - 1; i >= 0; i-- {
 			_ = cleanup[i]()
 		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = fmt.Errorf("%w (%w)", err, ctxErr)
+		}
 		lg.Debug().Err(err).Msg("relay media connect failed")
 		return nil, &CallTransportError{Op: "connect", Err: err}
 	}
 
-	// 1. UDP socket.
-	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	// 1. UDP socket, of the relay address's family.
+	udp, err := listenRelayUDP(relayAddr)
 	if err != nil {
 		lg.Debug().Err(err).Msg("relay media connect failed")
 		return nil, &CallTransportError{Op: "connect", Err: fmt.Errorf("bind udp: %w", err)}
 	}
 	cleanup = append(cleanup, udp.Close)
+	stop := context.AfterFunc(ctx, func() { _ = udp.Close() })
+	defer stop()
 	lg.Debug().Str("local_addr", udp.LocalAddr().String()).Msg("relay udp socket bound")
 
-	// 2. DTLS client (self-signed cert; skip server-cert verification).
+	// 2. DTLS (self-signed cert; skip peer-cert verification). WA Web
+	// answers the relay's SDP with a=setup:passive, so we are the client,
+	// unless the relay runs edgeray DTLS active mode.
 	cert, err := selfsign.GenerateSelfSignedWithDNS("wa-voip")
 	if err != nil {
 		return fail(fmt.Errorf("dtls self-signed cert: %w", err))
 	}
-	dtlsConn, err := dtls.ClientWithOptions(udp, relayAddr,
-		dtls.WithCertificates(cert),
-		dtls.WithInsecureSkipVerify(true),
-	)
+	var dtlsConn *dtls.Conn
+	if cfg.dtlsServer {
+		// Source of truth: WA Web WAWebVoipRelayConnectionUtils sets the relay's SDP to a=setup:active when enableEdgerayDtlsActiveMode, so the browser is the DTLS server.
+		stopICE := sendICEBindings(udp, relayAddr, cfg, lg)
+		defer stopICE()
+		dtlsConn, err = dtls.ServerWithOptions(udp, relayAddr,
+			dtls.WithCertificates(cert),
+			dtls.WithClientAuth(dtls.RequireAnyClientCert),
+			dtls.WithInsecureSkipVerify(true),
+		)
+	} else {
+		dtlsConn, err = dtls.ClientWithOptions(udp, relayAddr,
+			dtls.WithCertificates(cert),
+			dtls.WithInsecureSkipVerify(true),
+		)
+	}
 	if err != nil {
-		return fail(fmt.Errorf("dtls handshake: %w", err))
+		return fail(fmt.Errorf("dtls setup: %w", err))
 	}
 	cleanup = append(cleanup, dtlsConn.Close)
-	lg.Debug().Msg("relay dtls handshake complete")
+	if err := dtlsConn.HandshakeContext(ctx); err != nil {
+		return fail(fmt.Errorf("dtls handshake: %w", err))
+	}
+	lg.Debug().Bool("dtls_server", cfg.dtlsServer).Msg("relay dtls handshake complete")
 
 	// 3. SCTP association over the DTLS conn.
 	assoc, err := sctp.ClientWithOptions(sctp.WithNetConn(dtlsConn), sctp.WithName("wa-voip"))
@@ -221,9 +258,88 @@ func ConnectRelayMedia(relayAddr *net.UDPAddr, opts ...Option) (*RelayMediaChann
 	if err != nil {
 		return fail(fmt.Errorf("datachannel dial: %w", err))
 	}
+	if !stop() {
+		return fail(fmt.Errorf("datachannel open: %w", ctx.Err()))
+	}
 	lg.Debug().Str("label", DataChannelLabel).Msg("relay datachannel open")
 
-	return &RelayMediaChannel{udp: udp, dtlsConn: dtlsConn, assoc: assoc, dc: dc, log: lg}, nil
+	return &RelayMediaChannel{udp: udp, dtlsConn: dtlsConn, assoc: assoc, dc: dc, log: lg, relayAddr: relayAddr}, nil
+}
+
+// listenRelayUDP binds an ephemeral UDP socket of relayAddr's family.
+func listenRelayUDP(relayAddr *net.UDPAddr) (*net.UDPConn, error) {
+	if relayAddr.IP.To4() == nil {
+		return net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified, Port: 0})
+	}
+	return net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+}
+
+// ICE attribute types (RFC 8445) for the binding request an active relay needs.
+const (
+	stunAttrPriority       stun.AttrType = 0x0024
+	stunAttrUseCandidate   stun.AttrType = 0x0025
+	stunAttrICEControlling stun.AttrType = 0x802A
+	iceHostPriority                      = 2122262783
+)
+
+// buildICEBinding builds the ICE connectivity check a browser sends the relay
+// before DTLS: USERNAME relay-ufrag:local-ufrag, controlling, nominating,
+// signed with the relay key and fingerprinted.
+func buildICEBinding(username string, password []byte, localUfrag string, tieBreaker uint64) ([]byte, error) {
+	// Source of truth: WA Web WAWebVoipRelayConnectionUtils munges the relay SDP with ice-ufrag = authToken ?? token, ice-pwd = relay key and candidate priority 2122262783; RFC 8445 section 7.1.1 fills the check from those.
+	var prio [4]byte
+	binary.BigEndian.PutUint32(prio[:], iceHostPriority)
+	var tb [8]byte
+	binary.BigEndian.PutUint64(tb[:], tieBreaker)
+	msg, err := stun.Build(
+		stun.TransactionID,
+		stun.BindingRequest,
+		stun.NewUsername(username+":"+localUfrag),
+		stun.RawAttribute{Type: stunAttrPriority, Value: prio[:]},
+		stun.RawAttribute{Type: stunAttrICEControlling, Value: tb[:]},
+		stun.RawAttribute{Type: stunAttrUseCandidate},
+		stun.NewShortTermIntegrity(string(password)),
+		stun.Fingerprint,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return msg.Raw, nil
+}
+
+// sendICEBindings sends an ICE binding request to the relay now and every
+// 500 ms until the returned stop is called, so a relay in DTLS active mode
+// learns where to send its ClientHello.
+func sendICEBindings(udp *net.UDPConn, relayAddr *net.UDPAddr, cfg config, lg zerolog.Logger) func() {
+	var ufrag [8]byte
+	_, _ = rand.Read(ufrag[:])
+	var tb [8]byte
+	_, _ = rand.Read(tb[:])
+	localUfrag := hex.EncodeToString(ufrag[:])
+	tieBreaker := binary.BigEndian.Uint64(tb[:])
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			msg, err := buildICEBinding(cfg.iceUsername, cfg.icePassword, localUfrag, tieBreaker)
+			if err != nil {
+				lg.Debug().Err(err).Msg("ice binding build failed")
+				return
+			}
+			if _, err := udp.WriteTo(msg, relayAddr); err != nil {
+				return
+			}
+			lg.Trace().Int("packet_bytes", len(msg)).Msg("sent ice binding to active relay")
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	var once sync.Once
+	return func() { once.Do(func() { close(done) }) }
 }
 
 // recvRaw reads the next datagram that came from the relay, dropping anything
