@@ -191,8 +191,8 @@ func audioOpus(rate string) waBinary.Node {
 	return waBinary.Node{Tag: "audio", Attrs: waBinary.Attrs{"enc": "opus", "rate": rate}}
 }
 
-// BuildPreaccept builds <preaccept>: audio → [video] → encopt → capability,
-// wrapped with the random wrapper id.
+// BuildPreaccept builds <preaccept>: audio → [video] → capability, wrapped
+// with the random wrapper id.
 func BuildPreaccept(callID string, to, callCreator types.JID, wrapperID string, audioRates []string, video bool, log ...zerolog.Logger) waBinary.Node {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/wacore/src/voip/stanza.rs#L171-L201
 	lg := pickLog(log)
@@ -208,7 +208,7 @@ func BuildPreaccept(callID string, to, callCreator types.JID, wrapperID string, 
 	if video {
 		children = append(children, videoPreacceptNode())
 	}
-	children = append(children, waBinary.Node{Tag: "encopt", Attrs: waBinary.Attrs{"keygen": "2"}})
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj serialize_preaccept (func 12328) writes audio, video, capability and screen info, and never <encopt>.
 	capability := CapabilityPreaccept
 	if video {
 		capability = CapabilityOffer

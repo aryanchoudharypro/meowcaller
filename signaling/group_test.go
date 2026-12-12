@@ -90,7 +90,7 @@ func TestActiveGroupInviteResponsesUseCallScope(t *testing.T) {
 	if to, _ := preaccept.Attrs["to"].(types.JID); to != types.NewJID("CID", "call") {
 		t.Fatalf("preaccept to = %s", to)
 	}
-	if got := childTags(t, preaccept); !eqTags(got, []string{"audio", "video", "encopt", "capability"}) {
+	if got := childTags(t, preaccept); !eqTags(got, []string{"audio", "video", "capability"}) {
 		t.Fatalf("preaccept children = %v", got)
 	}
 

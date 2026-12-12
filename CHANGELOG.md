@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling — preaccept without encopt — `implemented`
+
+- `BuildPreaccept` no longer writes `<encopt keygen="2">`. WA Web's `serialize_preaccept` (wasm func 12328) writes audio, video, capability and screen info only; its encopt writer (func 12291) is called from the offer, accept and rekey serializers, never from the preaccept. Unit tests pass; NOT VALIDATED live.
+
 ### signaling/call_duration — zero durations left out — `implemented`
 
 - `BuildDuration` now leaves `audio_duration` or `video_duration` out when it is 0, as WA Web's `serialize_duration` (wasm func 12416) does through its only-if-positive helper (func 12333). A voice call no longer reports `video_duration="0"`. Unit tests pass; NOT VALIDATED live.

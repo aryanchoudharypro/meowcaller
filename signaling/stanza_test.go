@@ -120,7 +120,7 @@ func TestAcceptAndPreacceptShape(t *testing.T) {
 		t.Errorf("accept tags = %v", got)
 	}
 	pre := BuildPreaccept("CID", peer, creator, "abcd1234", []string{"8000", "16000"}, false)
-	if got := childTags(t, pre); !eqTags(got, []string{"audio", "audio", "encopt", "capability"}) {
+	if got := childTags(t, pre); !eqTags(got, []string{"audio", "audio", "capability"}) {
 		t.Errorf("preaccept tags = %v", got)
 	}
 	if id, _ := attrString(pre, "id"); id != "abcd1234" {

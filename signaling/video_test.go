@@ -98,7 +98,7 @@ func TestVideoPreacceptAdvertisesDecoder(t *testing.T) {
 	peer, creator := peerJID(), creatorJID()
 	pre := BuildPreaccept("CID", peer, creator, "wrap", []string{"16000"}, true)
 
-	want := []string{"audio", "video", "encopt", "capability"}
+	want := []string{"audio", "video", "capability"}
 	if got := childTags(t, pre); !eqTags(got, want) {
 		t.Errorf("video preaccept tags = %v, want %v", got, want)
 	}
