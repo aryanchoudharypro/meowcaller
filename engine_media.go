@@ -1284,6 +1284,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	var lastCameraPacket, lastCameraFrame, cameraResumed, lastFreezePLI atomic.Int64
 	var lastCameraSSRC atomic.Uint32
 	audioNacks := newNackRequester(defaultAudioNackPolicy)
+	relayKeys := newRelayRTCPKeys(rd.hbhKey)
 	videoNacks := newNackRequester(defaultVideoNackPolicy)
 	opusPassthrough := func() bool {
 		if groupMode.Load() || groupMixing.Load() || call == nil || !call.peerSendsOpus.Load() {
@@ -1443,7 +1444,14 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	// answerer, and give the peer a target for PLI/FIR recovery feedback.
 	var nacksSent uint64
 	sendNACK := func(sender *mediaSrtcpSender, ssrc uint32, seqs []uint16, video bool) {
-		packet, err := sender.genericNACK(ssrc, seqs)
+		// Hop by hop to the relay, which resends from its own cache, as WA
+		// sends its NACKs (enable_hbh_nack_audio/video); end to end to the
+		// peer until the relay's RTCP has shown which keying it uses.
+		packet, hop := relayKeys.protect(sender.ssrc, rtp.BuildGenericNACK(sender.ssrc, ssrc, seqs, sender.profile))
+		var err error
+		if !hop {
+			packet, err = sender.genericNACK(ssrc, seqs)
+		}
 		if err == nil {
 			_, err = ch.Send(packet)
 		}
@@ -1457,7 +1465,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			call.stats.audioNacked.Add(uint32(len(seqs)))
 		}
 		if nacksSent++; nacksSent == 1 || nacksSent%200 == 0 {
-			log.Debug().Uint32("ssrc", ssrc).Int("seqs", len(seqs)).Bool("video", video).Uint64("sent", nacksSent).Msg("asked for lost packets again")
+			log.Debug().Uint32("ssrc", ssrc).Int("seqs", len(seqs)).Bool("video", video).Bool("to_relay", hop).Uint64("sent", nacksSent).Msg("asked for lost packets again")
 		}
 	}
 	go func() {
@@ -1593,7 +1601,6 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	// is protected under keys from <hbh_key>, not the call key; which of WA's
 	// two keyings it uses is learnt from its first packet, and a new key
 	// mid-call replaces them.
-	relayKeys := newRelayRTCPKeys(rd.hbhKey)
 	var relayRTCPIn uint64
 	var lastHBHCheck time.Time
 	log.Info().Int("hbh_key_bytes", len(rd.hbhKey)).Int("keyings", relayKeys.keyings()).Msg("relay hop-by-hop RTCP keys")

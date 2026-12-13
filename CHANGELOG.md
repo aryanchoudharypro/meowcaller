@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — NACKs go hop by hop to the relay — `implemented`
+
+- Once the relay's own RTCP has authenticated (so its keying is known), our audio and video NACKs are sealed under the paired send keying (uplink when the relay uses downlink, plain when it uses plain; 10-byte HMAC-SHA1 tag) and go to the relay, which resends from its cache, as WA sends them under `enable_hbh_nack_audio` / `enable_hbh_nack_video`. Until then they still go end to end to the peer. WA's P2P gates (`disable_hbh_nack_p2p_to_relay`, `hbh_nack_control_p2p`) don't apply: our media always runs through the relay. `use_hbh_rtt_for_audio_nacks` (retry timing from the relay RTT) is not used; retries stay at 100 ms. Unit test passes; NOT VALIDATED live.
+
 ### engine — rebuild relay RTCP keys on a new hbh_key — `implemented`
 
 - The media loop keeps the relay's hop-by-hop SRTCP keys in `relayRTCPKeys` and checks the call's newest `<hbh_key>` (1:1 relay block or group allocation) every second; a different key rebuilds the keyings and forgets which one the relay used, as WA does under `enable_hbh_srtcp_reset_on_hbh_key_change`. Before, the keys derived when media started stayed for the whole call. Unit test passes; NOT VALIDATED live.
