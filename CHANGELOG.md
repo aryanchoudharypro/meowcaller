@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — group calls key the relay's RTCP too — `implemented`
+
+- `groupRelayData` now copies the group relay block's `<hbh_key>` into the relay data, so the relay's own RTCP in a group call is opened with its hop-by-hop keys; before, every relay RTCP packet of a group call failed authentication. Unit test passes; NOT VALIDATED live.
+
 ### srtp — relay (hop-by-hop) SRTCP keys follow WA only — `implemented`
 
 - `HbhSrtcpReceiveCandidates` now derives only WA's split (salt bytes 0..14, key 14..30, per `copy_relay_info` / `derive_hbh_srtp_key`) and WA's pairs: receive "downlink hbh srtcp" with send "uplink hbh srtcp", or "hbh srtcp" both ways (`recreate_and_setup_hbh_srtcp`). Each candidate carries its `SendKeys`. The whatsapp-rust 16/14 split guesses are gone, and `srtp/hbh.go` (`DeriveHbhSrtpKeyUplink/Downlink`, `KeyingFromHbhKey*`, the unused hbh RTP helpers and their whatsapp-rust KAT) is deleted. Unit test passes; NOT VALIDATED live.

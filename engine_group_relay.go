@@ -203,6 +203,9 @@ func groupRelayData(update groupCallUpdate, inbound bool) (*relayData, error) {
 	rd := &relayData{
 		relayKeyASCII: bytes.Clone(groupRelay.Key),
 		relayTokens:   cloneByteSlices(groupRelay.Tokens),
+		// The relay's own RTCP to us is keyed from the group block's
+		// <hbh_key>, as a 1:1 relay block's is.
+		hbhKey: bytes.Clone(groupRelay.HBHKey),
 	}
 	// A native-transport group block (records with a protocol attribute) is
 	// dialed over plain UDP, like the 1:1 one in parseRelayData. Seen live

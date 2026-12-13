@@ -13,6 +13,7 @@ import (
 func TestGroupRelayDataSelectsCaptureAddressAndCredentials(t *testing.T) {
 	update := groupCallUpdate{Relay: &groupCallRelay{
 		Key:    bytes.Repeat([]byte{0x21}, 16),
+		HBHKey: bytes.Repeat([]byte{0x33}, 30),
 		Tokens: [][]byte{bytes.Repeat([]byte{0x42}, 174)},
 		Endpoints: []groupCallRelayEndpoint{{
 			RelayID: 7, RelayName: "zrh1c01", TokenID: 0,
@@ -30,7 +31,8 @@ func TestGroupRelayDataSelectsCaptureAddressAndCredentials(t *testing.T) {
 		t.Fatalf("selected endpoint = %+v", endpoint)
 	}
 	if !bytes.Equal(rd.relayKeyASCII, update.Relay.Key) ||
-		!bytes.Equal(rd.relayTokens[0], update.Relay.Tokens[0]) {
+		!bytes.Equal(rd.relayTokens[0], update.Relay.Tokens[0]) ||
+		!bytes.Equal(rd.hbhKey, update.Relay.HBHKey) {
 		t.Fatal("group relay credentials were not copied")
 	}
 	rd.relayKeyASCII[0] ^= 0xff
