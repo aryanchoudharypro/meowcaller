@@ -1,6 +1,7 @@
 package meowcaller
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -42,6 +43,9 @@ const (
 	cameraPausedAfter = time.Second
 	// defaultPLIFreeze is vid_rc.pli_freeze_timeout as live settings carry it.
 	defaultPLIFreeze = 2500 * time.Millisecond
+	// hbhKeyCheckInterval is how often the media loop looks for a new
+	// <hbh_key> from a later relay block.
+	hbhKeyCheckInterval = time.Second
 	// nackTick is how often lost packets are checked for a NACK.
 	nackTick = 10 * time.Millisecond
 )
@@ -317,6 +321,24 @@ func (e *engine) connectWithRetry(ctx context.Context, callID string, rd *relayD
 		case <-time.After(relayRedialBackoff[attempt]):
 		}
 	}
+}
+
+// currentHBHKey is the call's newest <hbh_key>: the group allocation's in a
+// group call, else the 1:1 relay block's.
+func (e *engine) currentHBHKey(callID string) []byte {
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj fill_hbh_key / copy_relay_info (func 13657)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m := e.calls[callID]
+	switch {
+	case m == nil:
+		return nil
+	case m.group && m.groupUpdate != nil && m.groupUpdate.Relay != nil && len(m.groupUpdate.Relay.HBHKey) > 0:
+		return bytes.Clone(m.groupUpdate.Relay.HBHKey)
+	case m.relay != nil:
+		return bytes.Clone(m.relay.hbhKey)
+	}
+	return nil
 }
 
 // latestGroupRelay returns the call's newest group allocation as relay data,
@@ -1568,30 +1590,19 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	rtpDedup := newRtpReplayFilter()
 	var rtpIn, rtpSeen, unprotectFail, rtpInspect, vidIn, appDataIn, appDataUnprotectFail, videoUnprotectFail, videoFrameIn, videoSinkMissing, rtcpIn, rtcpAuthFail, groupForwardingInvalid, stunInspect, otherInspect uint64
 	// The relay's own RTCP (keyframe requests, NACKs and REMB for our uplink)
-	// is protected under keys from <hbh_key>, not the call key. Which of the
-	// derived keyings it uses is not settled; the first that authenticates
-	// is kept.
-	hbhCandidates := srtp.HbhSrtcpReceiveCandidates(rd.hbhKey)
-	hbhChosen := -1
+	// is protected under keys from <hbh_key>, not the call key; which of WA's
+	// two keyings it uses is learnt from its first packet, and a new key
+	// mid-call replaces them.
+	relayKeys := newRelayRTCPKeys(rd.hbhKey)
 	var relayRTCPIn uint64
-	log.Info().Int("hbh_key_bytes", len(rd.hbhKey)).Int("keyings", len(hbhCandidates)).Msg("relay hop-by-hop RTCP keys")
+	var lastHBHCheck time.Time
+	log.Info().Int("hbh_key_bytes", len(rd.hbhKey)).Int("keyings", relayKeys.keyings()).Msg("relay hop-by-hop RTCP keys")
 	unprotectRelayRTCP := func(senderSsrc uint32, pkt []byte) ([]byte, uint32, string, bool) {
-		if hbhChosen >= 0 {
-			if plain, index, ok := srtp.UnprotectSrtcp(&hbhCandidates[hbhChosen].Keys, senderSsrc, pkt); ok {
-				return plain, index, hbhCandidates[hbhChosen].Name, true
-			}
+		plain, index, name, ok, learnt := relayKeys.unprotect(senderSsrc, pkt)
+		if learnt {
+			log.Info().Str("keying", name).Uint32("ssrc", senderSsrc).Msg("relay hop-by-hop RTCP authenticated")
 		}
-		for i := range hbhCandidates {
-			if i == hbhChosen {
-				continue
-			}
-			if plain, index, ok := srtp.UnprotectSrtcp(&hbhCandidates[i].Keys, senderSsrc, pkt); ok {
-				hbhChosen = i
-				log.Info().Str("keying", hbhCandidates[i].Name).Uint32("ssrc", senderSsrc).Msg("relay hop-by-hop RTCP authenticated")
-				return plain, index, hbhCandidates[i].Name, true
-			}
-		}
-		return nil, 0, "", false
+		return plain, index, name, ok
 	}
 	mediaStart := time.Now()
 	monoMs := func() uint64 { return uint64(time.Since(mediaStart).Milliseconds()) }
@@ -1891,6 +1902,12 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		}
 		relayRx.Add(1)
 		watch.onRelayPacket(time.Now())
+		if now := time.Now(); now.Sub(lastHBHCheck) >= hbhKeyCheckInterval {
+			lastHBHCheck = now
+			if relayKeys.update(e.currentHBHKey(callID)) {
+				log.Info().Int("keyings", relayKeys.keyings()).Msg("relay sent a new hop-by-hop key; relay RTCP keys rebuilt")
+			}
+		}
 		rawPkt := buf[:n]
 		pkt, groupWrapped, groupValid := relay.UnwrapGroupForwardingPacket(rawPkt)
 		if !groupValid {

@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — rebuild relay RTCP keys on a new hbh_key — `implemented`
+
+- The media loop keeps the relay's hop-by-hop SRTCP keys in `relayRTCPKeys` and checks the call's newest `<hbh_key>` (1:1 relay block or group allocation) every second; a different key rebuilds the keyings and forgets which one the relay used, as WA does under `enable_hbh_srtcp_reset_on_hbh_key_change`. Before, the keys derived when media started stayed for the whole call. Unit test passes; NOT VALIDATED live.
+
 ### engine — group calls key the relay's RTCP too — `implemented`
 
 - `groupRelayData` now copies the group relay block's `<hbh_key>` into the relay data, so the relay's own RTCP in a group call is opened with its hop-by-hop keys; before, every relay RTCP packet of a group call failed authentication. Unit test passes; NOT VALIDATED live.
