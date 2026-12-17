@@ -2631,6 +2631,8 @@ type relayEndpoint struct {
 	// plainUDP: the relay block was set up for the native transport (it has
 	// te2 entries with a protocol attribute), so dial over plain UDP.
 	plainUDP bool
+	// xpop: a cross-POP relay (xtoken_id in place of token_id).
+	xpop bool
 }
 
 type relayData struct {

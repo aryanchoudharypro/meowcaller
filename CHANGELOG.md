@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — move off a group relay that never answers — `implemented`
+
+- A group call whose relay leaves our allocation unanswered for 3 s (no allocate answer, pong, binding request or media) now moves to the allocation's next relay and sends the allocation there, going round again once every relay has had a turn, as WA's engine falls back from a relay that won't bind (`xpop_to_1pop_fallback_count`, bind retries). Seen live 2026-12-17: an invite call whose allocation listed a cross-POP (`xtoken_id`) relay first; we sat on it for the whole call and heard nobody. Endpoints now carry the xpop flag for logs. Unit tests pass; NOT VALIDATED live.
+
 ### engine — NACKs go hop by hop to the relay — `implemented`
 
 - Once the relay's own RTCP has authenticated (so its keying is known), our audio and video NACKs are sealed under the paired send keying (uplink when the relay uses downlink, plain when it uses plain; 10-byte HMAC-SHA1 tag) and go to the relay, which resends from its cache, as WA sends them under `enable_hbh_nack_audio` / `enable_hbh_nack_video`. Until then they still go end to end to the peer. WA's P2P gates (`disable_hbh_nack_p2p_to_relay`, `hbh_nack_control_p2p`) don't apply: our media always runs through the relay. `use_hbh_rtt_for_audio_nacks` (retry timing from the relay RTT) is not used; retries stay at 100 ms. Unit test passes; NOT VALIDATED live.

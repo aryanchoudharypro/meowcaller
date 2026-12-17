@@ -503,6 +503,11 @@ func (e *engine) dialRelay(ctx context.Context, rd *relayData, ep *relayEndpoint
 	}
 }
 
+// groupRelayAnswerTimeout is how long a group relay may leave our allocation
+// unanswered before the call moves to the next relay. A relay answers within
+// a round trip and is pinged every second.
+const groupRelayAnswerTimeout = 3 * time.Second
+
 const (
 	// relayDialTimeout bounds one relay's whole dial, every target included.
 	relayDialTimeout = 12 * time.Second
@@ -613,13 +618,13 @@ func isICEChars(b []byte) bool {
 // the relays it fanned out to as a 1:1 call may not be in it at all.
 //
 // NOT VALIDATED: live-relay only.
-func (e *engine) rebindGroupRelay(ctx context.Context, ch *relayFanout, bound []relayEndpoint, update groupCallUpdate, inbound bool) ([]relayEndpoint, error) {
+func (e *engine) rebindGroupRelay(ctx context.Context, ch *relayFanout, bound []relayEndpoint, update groupCallUpdate, inbound bool, skip map[string]bool) ([]relayEndpoint, error) {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/d9f78b806f1f4ca80c8008caa5846e5d542c2c55/wacore/src/voip/engine.rs#L1557-L1620
 	groupRelay, err := groupRelayData(update, inbound)
 	if err != nil {
 		return bound, err
 	}
-	target, alreadyBound, ok := selectGroupRelayEndpoint(bound, groupRelay)
+	target, alreadyBound, ok := selectGroupRelayEndpoint(bound, groupRelay, skip)
 	if !ok {
 		return bound, fmt.Errorf("meowcaller: group relay has no usable endpoint")
 	}
@@ -631,7 +636,7 @@ func (e *engine) rebindGroupRelay(ctx context.Context, ch *relayFanout, bound []
 		}
 		return []relayEndpoint{target}, nil
 	}
-	e.c.log.Info().Str("call_id", update.CallID).Str("relay_name", target.relayName).
+	e.c.log.Info().Str("call_id", update.CallID).Str("relay_name", target.relayName).Bool("xpop", target.xpop).
 		Msg("group allocation moved to a relay this call is not bound to; redialing")
 	replacement, err := e.dialRelay(ctx, nil, &target)
 	if err != nil {
@@ -1028,6 +1033,11 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		var tickCount uint64
 		// Relays this call is connected to, primary first.
 		boundRelays := boundRelayEndpoints(rd, ch.names, inbound)
+		// The group relay our allocation last went to and when; cleared once
+		// it answers. Relays that never answered are skipped from then on.
+		var watchedRelay string
+		var watchedSince time.Time
+		unanswered := map[string]bool{}
 		for {
 			select {
 			case <-ctx.Done():
@@ -1063,13 +1073,33 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 					e.mu.Unlock()
 					allocateState.SetScreenShare(screenStream)
 				}
+				if !watchedSince.IsZero() && time.Since(watchedSince) >= groupRelayAnswerTimeout {
+					// Source of truth: WA VoIP wasm rEjXwUYzMaj: a relay that does not answer the
+					// bind is left for the next one (xpop_to_1pop_fallback_count, func 13309;
+					// tp->max_bind_retries, re.dyn_alloc_timeout_*).
+					if ch.PrimaryHeardSince(watchedSince) {
+						watchedSince = time.Time{}
+					} else {
+						log.Warn().Str("call_id", callID).Str("relay_name", watchedRelay).
+							Bool("xpop", len(boundRelays) > 0 && boundRelays[0].xpop).
+							Dur("waited", time.Since(watchedSince)).
+							Msg("group relay never answered our allocation; trying the next relay")
+						unanswered[watchedRelay] = true
+						watchedSince = time.Time{}
+						allocateState.Resend()
+					}
+				}
 				if update != nil && allocateState.Pending(update.Relay, subscribedPIDs) {
 					var relayTx [12]byte
 					_, err := rand.Read(relayTx[:])
 					if err == nil {
 						// The allocation may name a relay this call never bound to
 						// (a 1:1 call that grew into a group call); move there first.
-						boundRelays, err = e.rebindGroupRelay(ctx, ch, boundRelays, *update, inbound)
+						boundRelays, err = e.rebindGroupRelay(ctx, ch, boundRelays, *update, inbound, unanswered)
+						if err == nil && unanswered[boundRelays[0].relayName] {
+							// Every relay has had its turn: start another round.
+							clear(unanswered)
+						}
 					}
 					if err == nil {
 						allocateSent, err = allocateState.ApplyWithSubscriptions(
@@ -1090,6 +1120,10 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 					if err != nil {
 						log.Warn().Err(err).Str("call_id", callID).Msg("failed to refresh group relay allocation")
 					} else if allocateSent {
+						if boundRelays[0].relayName != watchedRelay || !watchedSince.IsZero() {
+							watchedRelay = boundRelays[0].relayName
+							watchedSince = time.Now()
+						}
 						log.Info().Str("call_id", callID).Str("relay_name", boundRelays[0].relayName).
 							Uint32("relay_transaction_id", update.Relay.TransactionID).
 							Uints32("subscribed_pids", sortedUniquePIDs(subscribedPIDs)).

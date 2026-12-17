@@ -35,7 +35,9 @@ type relayFanout struct {
 	// RTP, which is how the relay the peer elected shows itself.
 	rxMu        sync.Mutex
 	lastMediaAt map[*relay.RelayMediaChannel]time.Time
-	elected     string
+	// lastRxAt is when each relay last sent us anything at all.
+	lastRxAt map[*relay.RelayMediaChannel]time.Time
+	elected  string
 	// onElected, when set before media flows, hears each change of elected relay.
 	onElected func(name string)
 
@@ -85,14 +87,19 @@ func (f *relayFanout) readLoop(ch *relay.RelayMediaChannel) {
 		}
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
+		now := time.Now()
+		f.rxMu.Lock()
+		if f.lastRxAt == nil {
+			f.lastRxAt = make(map[*relay.RelayMediaChannel]time.Time)
+		}
+		f.lastRxAt[ch] = now
 		if isRelayRTP(pkt) {
-			f.rxMu.Lock()
 			if f.lastMediaAt == nil {
 				f.lastMediaAt = make(map[*relay.RelayMediaChannel]time.Time)
 			}
-			f.lastMediaAt[ch] = time.Now()
-			f.rxMu.Unlock()
+			f.lastMediaAt[ch] = now
 		}
+		f.rxMu.Unlock()
 		select {
 		case f.packets <- pkt:
 		case <-f.done:
@@ -290,6 +297,21 @@ func (f *relayFanout) PrimarySend(data []byte) (int, error) {
 	primary := f.chans[0]
 	f.mu.Unlock()
 	return primary.Send(data)
+}
+
+// PrimaryHeardSince reports whether the first relay has sent us anything
+// (an allocate answer, a pong, a binding request, media) since t.
+func (f *relayFanout) PrimaryHeardSince(t time.Time) bool {
+	f.mu.Lock()
+	if f.closed || len(f.chans) == 0 {
+		f.mu.Unlock()
+		return false
+	}
+	primary := f.chans[0]
+	f.mu.Unlock()
+	f.rxMu.Lock()
+	defer f.rxMu.Unlock()
+	return !f.lastRxAt[primary].Before(t)
 }
 
 // Rebind collapses the fanout onto one relay and retires every other

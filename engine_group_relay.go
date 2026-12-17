@@ -23,6 +23,9 @@ type groupRelayAllocateState struct {
 	// screenSent is the Sharing value the current allocation carries.
 	screen     stun.WasmScreenShareStream
 	screenSent bool
+	// resend makes the next Pending true: the allocation has to go to a
+	// relay that has not had it yet.
+	resend bool
 }
 
 func newGroupRelayAllocateStateWithHBHFEC(
@@ -71,7 +74,7 @@ func (s *groupRelayAllocateState) Pending(relayUpdate *groupCallRelay, participa
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return !s.hasGroup || relayUpdate.TransactionID > s.transactionID ||
+	return !s.hasGroup || s.resend || relayUpdate.TransactionID > s.transactionID ||
 		!slices.Equal(s.pids, sortedUniquePIDs(participantPIDs)) || s.screen.Sharing != s.screenSent
 }
 
@@ -101,7 +104,7 @@ func (s *groupRelayAllocateState) ApplyWithSubscriptions(
 	participantPIDs = sortedUniquePIDs(participantPIDs)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.hasGroup && relayUpdate.TransactionID <= s.transactionID && slices.Equal(s.pids, participantPIDs) &&
+	if s.hasGroup && !s.resend && relayUpdate.TransactionID <= s.transactionID && slices.Equal(s.pids, participantPIDs) &&
 		s.screen.Sharing == s.screenSent {
 		return false, nil
 	}
@@ -156,7 +159,16 @@ func (s *groupRelayAllocateState) ApplyWithSubscriptions(
 	s.pids = participantPIDs
 	s.screenSent = s.screen.Sharing
 	s.hasGroup = true
+	s.resend = false
 	return true, nil
+}
+
+// Resend makes the allocation go out again on the next refresh, to whichever
+// relay the call is bound to by then.
+func (s *groupRelayAllocateState) Resend() {
+	s.mu.Lock()
+	s.resend = true
+	s.mu.Unlock()
 }
 
 func buildRelayBindingSuccess(request, integrityKey []byte) ([]byte, bool) {
@@ -224,6 +236,7 @@ func groupRelayData(update groupCallUpdate, inbound bool) (*relayData, error) {
 			isFNA:     endpoint.IsFNA,
 			addresses: []relayAddress{{ipv4: endpoint.IPv4, port: endpoint.Port}},
 			plainUDP:  native,
+			xpop:      endpoint.IsXPop,
 		})
 	}
 	if getMediaRelayEndpoint(rd, inbound) == nil {
@@ -244,8 +257,10 @@ const webClientRelayPort = 3478
 // group call is down to two people the server lists one first and the phone
 // moves there (live capture, 2026-11-27, phone on fdel1c03 while we sat on
 // del2c01 and heard nothing). alreadyBound reports whether the chosen
-// endpoint is one the call is connected to, so no redial is needed.
-func selectGroupRelayEndpoint(bound []relayEndpoint, groupRelay *relayData) (target relayEndpoint, alreadyBound bool, ok bool) {
+// endpoint is one the call is connected to, so no redial is needed. Relays
+// named in skip never answered an allocation in this call and are passed
+// over, as long as another usable relay is left.
+func selectGroupRelayEndpoint(bound []relayEndpoint, groupRelay *relayData, skip map[string]bool) (target relayEndpoint, alreadyBound bool, ok bool) {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/d9f78b806f1f4ca80c8008caa5846e5d542c2c55/wacore/src/voip/engine.rs#L3743-L3760
 	if groupRelay == nil {
 		return relayEndpoint{}, false, false
@@ -255,6 +270,20 @@ func selectGroupRelayEndpoint(bound []relayEndpoint, groupRelay *relayData) (tar
 			endpoint.addresses[0].ipv4 != "" && endpoint.addresses[0].port != 0 &&
 			int(endpoint.tokenID) < len(groupRelay.relayTokens) &&
 			len(groupRelay.relayTokens[endpoint.tokenID]) != 0
+	}
+	if len(skip) > 0 {
+		// Source of truth: WA VoIP wasm rEjXwUYzMaj: the call engine falls back from an
+		// unanswering relay (xpop_to_1pop_fallback_count, func 13309; relay bind retries,
+		// tp->max_bind_retries) instead of staying on it.
+		left := slices.ContainsFunc(groupRelay.endpoints, func(endpoint relayEndpoint) bool {
+			return usable(&endpoint) && !skip[endpoint.relayName]
+		})
+		if left {
+			plain := usable
+			usable = func(endpoint *relayEndpoint) bool {
+				return plain(endpoint) && !skip[endpoint.relayName]
+			}
+		}
 	}
 	var preferred *relayEndpoint
 	for i := range groupRelay.endpoints {
