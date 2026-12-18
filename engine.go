@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -2416,7 +2417,7 @@ func (e *engine) finishCall(callID, reason string) {
 		player.Stop()
 	}
 	if sink != nil {
-		if err := sink.Close(); err != nil {
+		if err := sink.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			e.c.log.Warn().Err(err).Str("call_id", callID).Msg("close call audio sink failed")
 		}
 	}

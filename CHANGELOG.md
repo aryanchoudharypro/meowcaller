@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — log the relay's answer to our allocation — `implemented`
+
+- The media loop now logs the relay's allocate answer: "relay accepted our allocation" once, or "relay refused our allocation" with the STUN error code (up to 5 times; a cross-POP relay given the wrong token answers 452), and emits matching `stun` diag events. This tells apart a relay that refused us from one that stayed silent. Media and sink shutdown at hangup no longer log warnings (`media ended` and closed-socket sink errors are debug now). NOT VALIDATED live.
+
 ### engine — move off a group relay that never answers — `implemented`
 
 - A group call whose relay leaves our allocation unanswered for 3 s (no allocate answer, pong, binding request or media) now moves to the allocation's next relay and sends the allocation there, going round again once every relay has had a turn, as WA's engine falls back from a relay that won't bind (`xpop_to_1pop_fallback_count`, bind retries). Seen live 2026-12-17: an invite call whose allocation listed a cross-POP (`xtoken_id`) relay first; we sat on it for the whole call and heard nobody. Endpoints now carry the xpop flag for logs. Unit tests pass; NOT VALIDATED live.

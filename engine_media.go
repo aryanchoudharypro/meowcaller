@@ -153,6 +153,12 @@ func (e *engine) maybeStartMedia(callID string) {
 	go func() {
 		defer clear(callKey)
 		if err := e.runMedia(mctx, callID, call, callKey, selfLID, peerLID, rd, inbound); err != nil {
+			if mctx.Err() != nil {
+				// A hangup, reject or terminate cancelled the media; the closed
+				// relay is how the loop learns it, not a fault.
+				e.c.log.Debug().Err(err).Str("call_id", callID).Msg("media ended with the call")
+				return
+			}
 			e.c.log.Warn().Err(err).Str("call_id", callID).Msg("media ended")
 			e.endCallAfterMediaError(mctx, callID, m)
 		}
@@ -1630,7 +1636,8 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 
 	buf := make([]byte, 1500)
 	rtpDedup := newRtpReplayFilter()
-	var rtpIn, rtpSeen, unprotectFail, rtpInspect, vidIn, appDataIn, appDataUnprotectFail, videoUnprotectFail, videoFrameIn, videoSinkMissing, rtcpIn, rtcpAuthFail, groupForwardingInvalid, stunInspect, otherInspect uint64
+	var rtpIn, rtpSeen, unprotectFail, rtpInspect, vidIn, appDataIn, appDataUnprotectFail, videoUnprotectFail, videoFrameIn, videoSinkMissing, rtcpIn, rtcpAuthFail, groupForwardingInvalid, stunInspect, otherInspect, allocateErrors uint64
+	allocateAnswered := false
 	// The relay's own RTCP (keyframe requests, NACKs and REMB for our uplink)
 	// is protected under keys from <hbh_key>, not the call key; which of WA's
 	// two keyings it uses is learnt from its first packet, and a new key
@@ -2059,6 +2066,19 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			}
 			if isStun && mt == stun.MsgWhatsappPong {
 				health.pong(pkt, time.Now())
+			}
+			if isStun && mt == stun.MsgAllocateError && allocateErrors < 5 {
+				allocateErrors++
+				// The relay refused our allocation (452 is a relayed-address
+				// mismatch, 401/431 bad credentials): say so, the call is silent.
+				code, _ := stun.ParseStunErrorCode(pkt)
+				log.Warn().Str("call_id", callID).Uint16("error_code", code).Int("packet_bytes", n).
+					Msg("relay refused our allocation")
+				e.c.diag.Emit("stun", map[string]any{"event": "allocate_error", "error_code": code})
+			} else if isStun && mt == stun.MsgAllocateSuccess && !allocateAnswered {
+				allocateAnswered = true
+				log.Info().Str("call_id", callID).Msg("relay accepted our allocation")
+				e.c.diag.Emit("stun", map[string]any{"event": "allocate_success"})
 			}
 			if isStun && mt == stun.MsgBindingRequest {
 				resp, answered, err := allocateState.SendBindingSuccess(pkt, func(packet []byte) error {
