@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### stun — allocate reports the network medium, not a participant count — `implemented`
+
+- Attribute `0x805a` of the group Allocate is WhatsApp's network medium (wasm `rEjXwUYzMaj` func 11735), not the number of participants. We wrote the participant count, so with four or more others connected the relay refused every Allocate with error 456: people who joined after that could not hear us, and a move to another relay (as when a voice call turns into video for a screen share) left the call with no audio at all. It now always carries 2, the medium we announce in `<net>`. The captured two-participant KAT still matches; NOT VALIDATED live.
+- "relay refused our allocation" now also logs the relay's own reason text (`ParseStunErrorReason`).
+
 ### engine — log the relay's answer to our allocation — `implemented`
 
 - The media loop now logs the relay's allocate answer: "relay accepted our allocation" once, or "relay refused our allocation" with the STUN error code (up to 5 times; a cross-POP relay given the wrong token answers 452), and emits matching `stun` diag events. This tells apart a relay that refused us from one that stayed silent. Media and sink shutdown at hangup no longer log warnings (`media ended` and closed-socket sink errors are debug now). NOT VALIDATED live.

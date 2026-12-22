@@ -35,15 +35,20 @@ multi-PID HBH-FEC relay descriptors KAT-verified, live retest pending
   units. The first access unit contains H.264 SPS, PPS, and IDR NAL units.
 - WhatsApp Web's captured group-video Allocate contains these attributes in order:
   relay token `0x4000`, sender subscriptions `0x4025`, receiver subscriptions
-  `0x4021`, local stream descriptors `0x4024`, participant count `0x805a`, relay
+  `0x4021`, local stream descriptors `0x4024`, network medium `0x805a`, relay
   endpoint `0x0016`, and message integrity `0x0008`.
 - The captured sender-subscription protobuf groups the local slot-2/3/5 video
   SSRCs, slot-7/8/6 secondary-video SSRCs, slot-0/1/4 audio SSRCs, and slot-6
   app-data SSRC. Connected remote PIDs 1 and 2 are attached to primary video,
   audio, and app-data; the secondary-video group has no PID targets.
 - The captured receiver-subscription protobuf is the ordered pair
-  `12 02 08 01 12 02 08 02`, selecting connected remote PIDs 1 and 2. Attribute
-  `0x805a` carries `02`, matching the two selected remote participants.
+  `12 02 08 01 12 02 08 02`, selecting connected remote PIDs 1 and 2.
+- Attribute `0x805a` carries `02`: the network medium, not a participant count as
+  first read here. WA's wasm (rEjXwUYzMaj func 11735, behind
+  `tp->enable_network_medium_attr`) writes `transport_p2p::network_medium` there as
+  one byte. Sending the participant count made the relay answer 456 to every
+  Allocate once four remote participants were connected (live calls 2026-12-21
+  and 2026-12-22); one to three passed as valid mediums.
 - When two remote participants are connected, the captured `0x4024` value appends
   two descriptors after the nine local media streams. They identify HBH-FEC TX as
   participant/layer `3/3` and HBH-FEC RX as `4/3`. Their SSRCs are the normal

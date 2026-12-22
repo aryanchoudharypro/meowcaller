@@ -30,8 +30,13 @@ const (
 	attrStreamDescriptors     = 0x4024
 	attrWasmRelayEndpoint     = 0x0016
 	attrSenderSubscriptionsV2 = 0x4025
-	attrParticipantCount      = 0x805a
+	attrNetworkMedium         = 0x805a
 )
+
+// wasmNetworkMedium is the network medium an Allocate reports: the medium we
+// announce to the other participants as <net medium="2">. Relays accept 1 to 3
+// and refuse the whole Allocate with error 456 for 4 and up.
+const wasmNetworkMedium byte = 2
 
 // STUN message types.
 const (
@@ -321,8 +326,8 @@ func BuildWasmStunAllocateRequestWithGroupSubscriptionsAndScreenShare(
 		createWasmGroupReceiverSubscriptions(pids),
 	)...)
 	attrs = append(attrs, stunAttr(attrStreamDescriptors, streamDescriptors)...)
-	participantCount := binary.AppendUvarint(nil, uint64(len(pids)))
-	attrs = append(attrs, stunAttr(attrParticipantCount, participantCount)...)
+	// Source of truth: WA VoIP wasm rEjXwUYzMaj add_stun_attr (func 11735: tp->enable_network_medium_attr adds uint8 attr 0x805a from transport_p2p::network_medium)
+	attrs = append(attrs, stunAttr(attrNetworkMedium, []byte{wasmNetworkMedium})...)
 	wep := createWasmRelayEndpointAttr(endpointXor)
 	attrs = append(attrs, stunAttr(attrWasmRelayEndpoint, wep[:])...)
 	return EncodeStunRequest(MsgAllocateRequest, transactionID, attrs, integrityKey, false, lg)
@@ -623,6 +628,20 @@ func ParseStunErrorCode(data []byte, log ...zerolog.Logger) (uint16, bool) {
 	}
 	lg.Debug().Msg("parse stun error code: no error-code attribute found")
 	return 0, false
+}
+
+// ParseStunErrorReason returns the text the server put beside its error code,
+// or "" when the response carries none.
+func ParseStunErrorReason(data []byte) string {
+	if t, ok := StunMessageType(data); !ok || (t != MsgAllocateError && t != 0x0111) {
+		return ""
+	}
+	for _, attr := range ParseStunAttributes(data) {
+		if attr.AttrType == attrErrorCode && len(attr.Value) > 4 {
+			return strings.TrimRight(strings.ToValidUTF8(string(attr.Value[4:]), ""), "\x00 ")
+		}
+	}
+	return ""
 }
 
 // pbTag writes a protobuf field tag.

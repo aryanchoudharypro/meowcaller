@@ -197,7 +197,7 @@ func TestWasmGroupAllocateCarriesCapturedVideoSubscriptions(t *testing.T) {
 		t.Errorf("group stream descriptors = %s, want %s", got, wantStreamDescriptors)
 	}
 	if got := hex.EncodeToString(attrs[4].Value); got != "02" {
-		t.Errorf("group participant count = %s, want 02", got)
+		t.Errorf("network medium = %s, want 02", got)
 	}
 
 	oneParticipant := BuildWasmStunAllocateRequestWithGroupSubscriptionsAndHBHFEC(
@@ -353,5 +353,48 @@ func TestWasmAllocateScreenShareLayer(t *testing.T) {
 	sharing := subscriptions(screen)
 	if !bytes.Equal(sharing, append(bytes.Clone(base), createWasmSenderSubscription(screen.SSRCs[:], []uint32{1, 2}, false)...)) {
 		t.Fatalf("sharing screen subscription = %x", sharing)
+	}
+}
+
+// The relay refuses an Allocate whose network medium is not one of WhatsApp's
+// (error 456), so it must not follow the size of the call.
+func TestWasmGroupAllocateNetworkMediumIgnoresCallSize(t *testing.T) {
+	var pids []uint32
+	for pid := uint32(0); pid < 32; pid++ {
+		pids = append(pids, pid)
+		packet := BuildWasmStunAllocateRequestWithGroupSubscriptions(
+			[12]byte{}, []byte{1}, [6]byte{}, [9]uint32{1, 2, 3, 4, 5, 6, 7, 8, 9}, 10, pids, []byte("0123456789abcdef"),
+		)
+		found := false
+		for _, attr := range ParseStunAttributes(packet) {
+			if attr.AttrType != attrNetworkMedium {
+				continue
+			}
+			found = true
+			if !bytes.Equal(attr.Value, []byte{wasmNetworkMedium}) {
+				t.Errorf("%d participants: network medium = %x, want %02x", len(pids), attr.Value, wasmNetworkMedium)
+			}
+		}
+		if !found {
+			t.Errorf("%d participants: no network medium attribute", len(pids))
+		}
+	}
+}
+
+func TestParseStunErrorReason(t *testing.T) {
+	tx := [12]byte{1}
+	refused := EncodeStunRequest(MsgAllocateError, tx, stunAttr(attrErrorCode, append([]byte{0, 0, 4, 56}, "Bad attribute"...)), nil, false)
+	if code, ok := ParseStunErrorCode(refused); !ok || code != 456 {
+		t.Errorf("error code = %d, %t, want 456", code, ok)
+	}
+	if got := ParseStunErrorReason(refused); got != "Bad attribute" {
+		t.Errorf("reason = %q", got)
+	}
+	bare := EncodeStunRequest(MsgAllocateError, tx, stunAttr(attrErrorCode, []byte{0, 0, 4, 52}), nil, false)
+	if got := ParseStunErrorReason(bare); got != "" {
+		t.Errorf("reason without text = %q, want none", got)
+	}
+	if got := ParseStunErrorReason([]byte{1}); got != "" {
+		t.Errorf("reason of a short packet = %q, want none", got)
 	}
 }

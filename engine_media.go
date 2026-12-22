@@ -2070,9 +2070,11 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			if isStun && mt == stun.MsgAllocateError && allocateErrors < 5 {
 				allocateErrors++
 				// The relay refused our allocation (452 is a relayed-address
-				// mismatch, 401/431 bad credentials): say so, the call is silent.
+				// mismatch, 456 an invalid attribute, 401/431 bad credentials):
+				// say so, some or all participants can't hear us.
 				code, _ := stun.ParseStunErrorCode(pkt)
-				log.Warn().Str("call_id", callID).Uint16("error_code", code).Int("packet_bytes", n).
+				log.Warn().Str("call_id", callID).Uint16("error_code", code).
+					Str("reason", stun.ParseStunErrorReason(pkt)).Int("packet_bytes", n).
 					Msg("relay refused our allocation")
 				e.c.diag.Emit("stun", map[string]any{"event": "allocate_error", "error_code": code})
 			} else if isStun && mt == stun.MsgAllocateSuccess && !allocateAnswered {
