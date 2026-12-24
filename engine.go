@@ -292,31 +292,38 @@ func (e *engine) install() {
 		e.mu.Unlock()
 		e.c.log.Error().Err(err).Msg("raw call adapter is unavailable")
 	}
-	e.c.wa.AddEventHandler(func(evt any) {
-		switch ev := evt.(type) {
-		case *events.CallOffer:
-			e.onOffer(ev)
-		case *events.CallPreAccept:
-			e.onPreAccept(ev)
-		case *events.CallAccept:
-			e.onAccept(ev)
-		case *events.CallRelayLatency:
-			e.onRelay(ev.CallID, ev.Data)
-			e.onRelayLatency(ev)
-		case *events.CallTransport:
-			if e.onWebP2PTransport(ev) {
-				return
-			}
-			e.onRelay(ev.CallID, ev.Data)
-		case *events.CallTerminate:
-			e.noteRemovedBy(ev)
-			e.onTerminate(ev.CallID, ev.Reason)
-		case *events.CallReject:
-			e.onReject(ev)
-		case *events.UnknownCallEvent:
-			e.onUnknownCallEvent(ev.Node)
+	e.c.wa.AddEventHandler(e.handleCallEvent)
+}
+
+// handleCallEvent routes the call events whatsmeow dispatches.
+func (e *engine) handleCallEvent(evt any) {
+	switch ev := evt.(type) {
+	case *events.CallOffer:
+		e.onOffer(ev)
+	case *events.CallPreAccept:
+		e.onPreAccept(ev)
+	case *events.CallAccept:
+		e.onAccept(ev)
+	case *events.CallRelayLatency:
+		if e.fromOtherCalleeDevice(ev.CallID, ev.From) {
+			return
 		}
-	})
+		e.onRelay(ev.CallID, ev.Data)
+		e.onRelayLatency(ev)
+	case *events.CallTransport:
+		if e.fromOtherCalleeDevice(ev.CallID, ev.From) || e.onWebP2PTransport(ev) {
+			return
+		}
+		e.onRelay(ev.CallID, ev.Data)
+	case *events.CallTerminate:
+		e.noteRemovedBy(ev)
+		e.dismissOtherCalleeDevices(ev.CallID, ev.From, "")
+		e.onTerminate(ev.CallID, ev.Reason)
+	case *events.CallReject:
+		e.onReject(ev)
+	case *events.UnknownCallEvent:
+		e.onUnknownCallEvent(ev.Node)
+	}
 }
 
 func (e *engine) sendReaction(callID, emoji string) error {
@@ -1482,8 +1489,6 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 		return
 	}
 	var rekeyPeer func(string) error
-	var terminateOthers []types.JID
-	var terminateTo, terminateCreator types.JID
 	answeringPeer := ev.From.String()
 	var sendTransport bool
 	var transportCreator types.JID
@@ -1507,22 +1512,6 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 			current.peerLID = answeringPeer
 			rekeyPeer = current.rekeyPeer
 		}
-		// An accept named in another identity space than the devices we rang (a
-		// phone-number JID for a LID offer) can't be told apart from its
-		// siblings, so none are dismissed: that would end the answering device.
-		if !current.notifiedOtherDevices && !ev.From.IsEmpty() && len(current.offeredDevices) > 0 &&
-			sharesUserWithAny(current.offeredDevices, ev.From) {
-			// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/694e8185d12493f7f3d5f09082e647da8b0f91ec/src/voip/direct_ingress.rs#L484-L497
-			for _, dev := range current.offeredDevices {
-				if dev != ev.From {
-					terminateOthers = append(terminateOthers, dev)
-				}
-			}
-			if len(terminateOthers) > 0 {
-				current.notifiedOtherDevices = true
-				terminateTo, terminateCreator = current.peerBareJID, current.creator
-			}
-		}
 	}
 	e.mu.Unlock()
 	if rekeyPeer != nil {
@@ -1532,22 +1521,7 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 			e.c.log.Info().Str("call_id", ev.CallID).Str("peer_lid", answeringPeer).Msg("rekeyed media to answering device")
 		}
 	}
-	if len(terminateOthers) > 0 {
-		// Real WhatsApp clients broadcast this the moment one device accepts, so the
-		// callee's other devices (their phone, most visibly) stop ringing promptly instead
-		// of waiting out their own ring timeout or requiring a manual dismissal.
-		reason := "accepted_elsewhere"
-		term := signaling.BuildTerminate(&signaling.TerminateParams{
-			CallID: ev.CallID, To: terminateTo, CallCreator: terminateCreator,
-			Reason: &reason, TargetDevices: terminateOthers,
-		})
-		term.Attrs["id"] = e.c.wa.DangerousInternals().GenerateRequestID()
-		if err := e.transmitCallNode(context.Background(), term); err != nil {
-			e.c.log.Warn().Err(err).Str("call_id", ev.CallID).Msg("notify other devices of accepted_elsewhere failed")
-		} else {
-			e.c.log.Info().Str("call_id", ev.CallID).Int("device_count", len(terminateOthers)).Msg("notified other devices call was accepted elsewhere")
-		}
-	}
+	e.dismissOtherCalleeDevices(ev.CallID, ev.From, "accepted_elsewhere")
 	if sendTransport {
 		e.sendCallerTransport(ev.CallID, ev.From, transportCreator)
 	}
@@ -1625,6 +1599,11 @@ func (e *engine) onReject(ev *events.CallReject) {
 		return
 	}
 	reason := rejectReason(ev.Data)
+	if e.fromOtherCalleeDevice(ev.CallID, ev.From) {
+		e.c.log.Info().Str("call_id", ev.CallID).Str("from", ev.From.String()).Str("reason", reason).
+			Msg("ignoring reject from a device of the callee that did not answer")
+		return
+	}
 	e.c.log.Info().
 		Str("call_id", ev.CallID).
 		Str("from", ev.From.String()).
@@ -1654,6 +1633,7 @@ func (e *engine) onReject(ev *events.CallReject) {
 			Msg("reject is from one device only; the callee's other devices keep ringing")
 		return
 	}
+	e.dismissOtherCalleeDevices(ev.CallID, ev.From, "rejected_elsewhere")
 	if reason == signaling.RejectReasonBusy {
 		e.finishCall(ev.CallID, "busy")
 		return
@@ -2091,6 +2071,7 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 	if len(kids) == 0 {
 		return false
 	}
+	otherDevice := e.fromOtherCalleeDevice(kids[0].AttrGetter().OptionalString("call-id"), callNode.AttrGetter().OptionalJIDOrEmpty("from"))
 	switch kids[0].Tag {
 	case "group_call_reminder":
 		e.onGroupCallReminder(callNode, &kids[0])
@@ -2143,7 +2124,7 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 	case "mute_v2":
 		mv := kids[0].AttrGetter()
 		callID := mv.String("call-id")
-		if callID == "" {
+		if callID == "" || otherDevice {
 			return false
 		}
 		if mv.OptionalString("request-state") != "" {
@@ -2179,13 +2160,13 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 				e.c.log.Warn().Err(err).Str("action", kids[0].Tag).Msg("send call control ack failed")
 			}
 		}
-		if kids[0].Tag == "interruption" {
+		if kids[0].Tag == "interruption" && !otherDevice {
 			ig := kids[0].AttrGetter()
 			e.onPeerInterruption(ig.OptionalString("call-id"), ig.OptionalString("state") != "end")
 		}
 		return true
 	case "notify":
-		if kids[0].AttrGetter().OptionalString("batterystate") == "1" {
+		if kids[0].AttrGetter().OptionalString("batterystate") == "1" && !otherDevice {
 			e.onPeerBatteryLow(callNode.GetChildren()[0].AttrGetter().OptionalString("call-id"), callNode)
 		}
 		return false
@@ -2194,7 +2175,9 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 		// (state=11) acceptance signal. whatsmeow's generic typeless ack does not satisfy the
 		// sender, which then cancels the upgrade after ~5s before streaming any video.
 		e.ackVideoStanza(callNode)
-		e.onVideoStanza(&kids[0])
+		if !otherDevice {
+			e.onVideoStanza(&kids[0])
+		}
 		return true
 	}
 	return false

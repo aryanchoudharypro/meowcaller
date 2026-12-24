@@ -545,11 +545,17 @@ func (e *engine) groupTerminateIgnored(callNode, action *waBinary.Node) string {
 func (e *engine) oneToOneTerminateIgnored(callNode, action *waBinary.Node) string {
 	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj validate_incoming_message_for_current_call (func 13712: "ignore message from non active device of peer")
 	callID := action.AttrGetter().OptionalString("call-id")
+	from := callNode.AttrGetter().OptionalJIDOrEmpty("from")
+	if e.fromOtherCalleeDevice(callID, from) {
+		return "other_peer_device"
+	}
+	if e.fromRingingLinkedDevice(callID, from) {
+		return "linked_device_stopped_ringing"
+	}
 	switch action.AttrGetter().OptionalString("reason") {
 	case "accepted_elsewhere", "rejected_elsewhere", "device_switch":
 		return ""
 	}
-	from := callNode.AttrGetter().OptionalJIDOrEmpty("from")
 	e.mu.Lock()
 	m := e.calls[callID]
 	var active string

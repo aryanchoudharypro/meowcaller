@@ -34,6 +34,7 @@ func TestCallDurationsSplitVideoFromAudio(t *testing.T) {
 func TestMuteBroadcastWhenPeerHasSeveralDevices(t *testing.T) {
 	eng, _ := testEngineWithIncomingCall("MB")
 	m := eng.calls["MB"]
+	m.direction = CallDirectionOutgoing
 	if eng.muteBroadcast("MB") {
 		t.Fatal("broadcast with no offered devices")
 	}
@@ -41,6 +42,11 @@ func TestMuteBroadcastWhenPeerHasSeveralDevices(t *testing.T) {
 	if !eng.muteBroadcast("MB") {
 		t.Fatal("no broadcast though the peer has two devices in the call")
 	}
+	m.direction = CallDirectionIncoming
+	if eng.muteBroadcast("MB") {
+		t.Fatal("broadcast on a call we did not place")
+	}
+	m.direction = CallDirectionOutgoing
 	m.group = true
 	if eng.muteBroadcast("MB") {
 		t.Fatal("broadcast in a group call")

@@ -7,6 +7,15 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — only the answering device speaks for the callee — `implemented`
+
+- Once a device of the callee answers our 1:1 call, everything from their other devices is ignored, as WA's engine does (wasm `xITnYFuHrtk` func 13712, "ignore message from non active device of peer"): terminate, reject, mute, video, transport and relay latency. Before, a Decline on the callee's still ringing phone hung up the call a linked device had answered, and so did a ring timeout that came before the first audio, or from a linked device when the phone had answered.
+- Declining on one device now tells the others to stop ringing with `<terminate reason="rejected_elsewhere">`, and so does a terminate from the callee's phone (without a reason), as `caller_determine_callee_device_jid` (func 12624) does for an accept, a reject and a terminate alike. Before, only an accept did.
+- A terminate from a linked device while the call still rings no longer ends it for the phone (`handle_terminate`, func 13707, "ignoring terminate from companion device").
+- `<mute_v2>` no longer carries `broadcast="1"` after a device answered: byte 3519 of the call, which turns broadcasting off, means the callee device is determined. It had been sent to the devices just told to stop ringing.
+- The accept dismissal itself was checked against WA's and is the same on the wire: one stanza to the user address with a `<destination>`, the phone written as a plain `user@lid` (`WAWapWriter.cpp`, func 4738). The log line now names the devices.
+- Unit tests pass; NOT VALIDATED live.
+
 ### stun — allocate reports the network medium, not a participant count — `implemented`
 
 - Attribute `0x805a` of the group Allocate is WhatsApp's network medium (wasm `rEjXwUYzMaj` func 11735), not the number of participants. We wrote the participant count, so with four or more others connected the relay refused every Allocate with error 456: people who joined after that could not hear us, and a move to another relay (as when a voice call turns into video for a screen share) left the call with no audio at all. It now always carries 2, the medium we announce in `<net>`. The captured two-participant KAT still matches; NOT VALIDATED live.

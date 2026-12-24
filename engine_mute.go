@@ -235,12 +235,11 @@ func (e *engine) announceMuteToNewPeers(callID string) {
 
 // muteBroadcast reports whether our <mute_v2> in a 1:1 call goes out with
 // broadcast="1": the peer has more than one device in the call (the devices
-// the offer rang).
+// the offer rang) and none of them has answered yet.
 func (e *engine) muteBroadcast(callID string) bool {
-	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj set_should_broadcast_for_1to1 (func 13615, call_signaling_sender.cc): not in a group call, and the peer participant's multi_device_info count (wa_call_participant_get_multi_device_info_count) above 1.
-	// ASSUMPTION: the engine flag that turns broadcasting off (call record offset 3519) is not one meowcaller ever sets; wrong if it marks a state such as an accepted call.
+	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj set_should_broadcast_for_1to1 (func 13615, call_signaling_sender.cc): not in a group call, and the peer participant's multi_device_info count (wa_call_participant_get_multi_device_info_count) above 1. Byte 3519 of the call turns it off; caller_determine_callee_device_jid (func 12624) sets that byte when a callee device answers.
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	m := e.calls[callID]
-	return m != nil && !m.group && len(m.offeredDevices) > 1
+	return m != nil && !m.group && m.direction == CallDirectionOutgoing && !m.sentCallerTransport && len(m.offeredDevices) > 1
 }
