@@ -283,7 +283,10 @@ func (r *participantReceiveRegistry) ApplyGroupUpdateTransaction(
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.hasGroupUpdate && update.TransactionID <= r.transactionID {
+	// The server repeats a transaction number: an ack lists the roster without
+	// PIDs and the group_update that follows, with the same number, adds them.
+	if r.hasGroupUpdate && (update.TransactionID < r.transactionID ||
+		update.TransactionID == r.transactionID && r.sameReceiversLocked(update)) {
 		return nil
 	}
 	prepared, err := r.prepareGroupUpdateLocked(update)
@@ -334,6 +337,29 @@ func (r *participantReceiveRegistry) ApplyGroupUpdate(update groupCallUpdate) er
 		commit()
 		return nil
 	})
+}
+
+// sameReceiversLocked reports whether update names exactly the remote devices
+// and PIDs we already receive.
+func (r *participantReceiveRegistry) sameReceiversLocked(update groupCallUpdate) bool {
+	count := 0
+	for _, participant := range update.Participants {
+		if participant.State != "connected" {
+			continue
+		}
+		for _, device := range participant.Devices {
+			id := rtp.FormatE2ESrtpParticipantID(device.JID.String())
+			if !device.HasPID || id == r.selfID {
+				continue
+			}
+			receiver := r.byPID[device.PID]
+			if receiver == nil || r.byDeviceID[id] != receiver {
+				return false
+			}
+			count++
+		}
+	}
+	return count == len(r.byPID)
 }
 
 func (r *participantReceiveRegistry) prepareGroupUpdateLocked(

@@ -169,6 +169,7 @@ type engineCall struct {
 	// for us, until the group update that makes it a group call.
 	earlyEpoch     []byte
 	earlyEpochTxID uint32
+	earlyEpochFrom types.JID // who sent it; empty skips the roster check
 	started        bool
 	// p2pSettings are this call's server P2P gates and p2pConn its direct
 	// path attempt, if one runs.

@@ -89,6 +89,11 @@ func (e *engine) sendGroupEpochTo(ctx context.Context, callID string, fallbackCr
 		log.Debug().Msg("no group key epoch to send; ignoring")
 		return
 	}
+	if m.groupUpdate == nil || !isActiveGroupDevice(*m.groupUpdate, target) {
+		e.mu.Unlock()
+		log.Warn().Msg("not sending the group key to a device that is not in the call")
+		return
+	}
 	rawKey := append([]byte(nil), m.groupRawEpoch...)
 	transactionID := m.groupEpochTxID
 	creator := m.creator
@@ -129,6 +134,23 @@ func (e *engine) sendGroupEpochTo(ctx context.Context, callID string, fallbackCr
 		return
 	}
 	log.Info().Uint32("transaction_id", transactionID).Str("enc_type", encType).Msg("resent group epoch")
+}
+
+// isActiveGroupDevice reports whether device is the one a connected
+// participant is in the call on.
+func isActiveGroupDevice(update groupCallUpdate, device types.JID) bool {
+	// Source of truth: WA Web VoIP wasm xITnYFuHrtk wa_call_send_rekey_request (func 12702, call_participant_crypto.cc: "is not in the group call any more", "is not the active device in the group call any more") and make_and_send_rekey_msg (func 13620), which needs a connected participant.
+	for _, active := range groupRekeyRecipients(update, types.EmptyJID) {
+		if active == device {
+			return true
+		}
+		for _, participant := range update.Participants {
+			if alias, ok := mappedGroupDevice(participant.JID, participant.PN, active); ok && alias == device {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // onStaleSenderKeys answers a participant whose audio still carries the keys

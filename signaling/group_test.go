@@ -355,3 +355,28 @@ func TestPrekeyGroupRekeyCarriesDeviceIdentity(t *testing.T) {
 		t.Fatal("device identity bytes not carried")
 	}
 }
+
+// Someone with only their phone is invited without a <destination>, as WA does.
+func TestInviteOfferLeavesOutTheDestinationForAPhoneOnly(t *testing.T) {
+	self := types.JID{User: "100001", Server: types.HiddenUserServer, Device: 1}
+	phone := types.NewJID("400004", types.HiddenUserServer)
+	linked := types.JID{User: "400004", Server: types.HiddenUserServer, Device: 4}
+	roster := []GroupCallParticipant{{JID: self.ToNonAD(), State: "connected", Devices: []GroupCallDevice{{JID: self}}}}
+	for _, tc := range []struct {
+		devices []types.JID
+		want    []string
+	}{
+		{[]types.JID{phone}, []string{"audio", "net", "group_info"}},
+		{[]types.JID{phone, linked}, []string{"audio", "net", "destination", "group_info"}},
+	} {
+		invite, err := BuildGroupInviteOffer(GroupInviteOfferParams{
+			CallID: "CID", To: phone, CallCreator: self, TargetDevices: tc.devices, Participants: roster,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := childTags(t, invite); !eqTags(got, tc.want) {
+			t.Errorf("%d devices: children = %v, want %v", len(tc.devices), got, tc.want)
+		}
+	}
+}

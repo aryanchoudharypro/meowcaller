@@ -33,9 +33,7 @@ func (e *engine) onUnknownCallEvent(node *waBinary.Node) {
 		if e.onJoinableGroupUpdate(update) {
 			return
 		}
-		// Only a fresh committed roster requests an epoch: a relay-only adoption
-		// must not replay its (older) carrying roster's rekey request. The fan-out
-		// goes to the committed, PID-stabilized participants.
+		// Source of truth: WA Web VoIP wasm xITnYFuHrtk handle_group_update (func 13717): an update older than the roster still has its relay and its rekey request handled when it brings a newer relay. The fan-out goes to the committed, PID-stabilized participants.
 		committed, outcome := e.applyGroupUpdate(update)
 		if outcome == groupUpdateApplied {
 			e.announceMuteToNewPeers(update.CallID)
@@ -43,7 +41,10 @@ func (e *engine) onUnknownCallEvent(node *waBinary.Node) {
 		if outcome != groupUpdateStale {
 			e.sendGroupRelayLatencies(update.CallID)
 		}
-		if outcome == groupUpdateApplied && update.RekeyRequested {
+		if outcome != groupUpdateStale && update.RekeyRequested {
+			// The request is for the update's own transaction, which is older than
+			// the committed roster's when only its relay was taken.
+			committed.TransactionID = update.TransactionID
 			if fanoutErr := e.distributeRequestedGroupEpoch(context.Background(), committed); fanoutErr != nil {
 				e.c.log.Warn().Err(fanoutErr).Str("call_id", update.CallID).Msg("group rekey fanout failed")
 			}
@@ -293,8 +294,12 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 	}
 	m.group = true
 	m.groupUpdate = &stored
-	earlyEpoch, earlyEpochTxID := m.earlyEpoch, m.earlyEpochTxID
-	m.earlyEpoch, m.earlyEpochTxID = nil, 0
+	var earlyEpoch []byte
+	earlyEpochTxID, earlyEpochFrom := m.earlyEpochTxID, m.earlyEpochFrom
+	if earlyEpochTxID <= stored.TransactionID {
+		earlyEpoch = m.earlyEpoch
+		m.earlyEpoch, m.earlyEpochTxID, m.earlyEpochFrom = nil, 0, types.EmptyJID
+	}
 	if !update.CallCreator.IsEmpty() {
 		m.creator = update.CallCreator
 	}
@@ -341,8 +346,8 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 		call.pruneScreenShares(stored)
 	}
 	if len(earlyEpoch) == 32 {
-		if err := e.installGroupEpoch(update.CallID, earlyEpochTxID, earlyEpoch); err != nil {
-			e.c.log.Warn().Err(err).Str("call_id", update.CallID).Msg("installing the group key that came before the upgrade failed")
+		if err := e.receiveGroupEpoch(update.CallID, earlyEpochTxID, earlyEpochFrom, earlyEpoch); err != nil {
+			e.c.log.Warn().Err(err).Str("call_id", update.CallID).Msg("installing the group key that came before its roster failed")
 		}
 		clear(earlyEpoch)
 	}
@@ -355,7 +360,7 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 // commitGroupRelayLocked stores a snapshot whose only change is its relay
 // allocation, releasing e.mu. The roster the allocation arrived on is obsolete,
 // so nothing a roster drives runs: no membership change, no waiting-room
-// admission, no rekey. Media picks the allocation up on its next keepalive
+// admission. Media picks the allocation up on its next keepalive
 // tick, or starts now if the relay was all it was waiting for.
 func (e *engine) commitGroupRelayLocked(m *engineCall, stored, update groupCallUpdate) groupCallUpdate {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/e0225b3a/wacore/src/voip/engine.rs#L1507-L1511
@@ -404,7 +409,53 @@ func (e *engine) ingestGroupEpoch(ctx context.Context, envelope *signaling.CallC
 		return fmt.Errorf("meowcaller: group rekey key is %d bytes, want 32", len(rawKey))
 	}
 	defer clear(rawKey)
-	return e.installGroupEpoch(rekey.CallID, rekey.TransactionID, rawKey)
+	return e.receiveGroupEpoch(rekey.CallID, rekey.TransactionID, envelope.From, rawKey)
+}
+
+// receiveGroupEpoch takes in a group key another device sent. Only a connected
+// participant may key the call, so a key for a roster we do not have yet is
+// held until that roster says who sent it.
+func (e *engine) receiveGroupEpoch(callID string, transactionID uint32, from types.JID, rawKey []byte) error {
+	// Source of truth: WA Web VoIP wasm xITnYFuHrtk handle_enc_rekey (func 13635, group_call.cc: "received early enc_rekey ... cached", "ignore rekey msg from unconnected participant") and post_process_group_info (func 12843), which runs the cached one after its roster.
+	e.mu.Lock()
+	m := e.calls[callID]
+	if m == nil || from.IsEmpty() || transactionID == 0 || len(rawKey) != 32 {
+		e.mu.Unlock()
+		return e.installGroupEpoch(callID, transactionID, rawKey)
+	}
+	if !m.group || m.groupUpdate == nil || transactionID > m.groupUpdate.TransactionID {
+		if transactionID > m.earlyEpochTxID {
+			clear(m.earlyEpoch)
+			m.earlyEpoch = bytes.Clone(rawKey)
+			m.earlyEpochTxID, m.earlyEpochFrom = transactionID, from
+		}
+		e.mu.Unlock()
+		e.c.log.Info().Str("call_id", callID).Uint32("transaction_id", transactionID).Stringer("from", from).
+			Msg("group key came before its roster; kept until the roster arrives")
+		return nil
+	}
+	connected := isConnectedSender(*m.groupUpdate, from)
+	e.mu.Unlock()
+	if !connected {
+		e.c.log.Warn().Str("call_id", callID).Uint32("transaction_id", transactionID).Stringer("from", from).
+			Msg("ignoring a group key from someone not connected to the call")
+		return nil
+	}
+	return e.installGroupEpoch(callID, transactionID, rawKey)
+}
+
+// isConnectedSender reports whether from belongs to a connected participant.
+// A phone-number address the roster gives no number for can't be checked and
+// passes.
+func isConnectedSender(update groupCallUpdate, from types.JID) bool {
+	for _, participant := range update.Participants {
+		for _, identity := range [2]types.JID{participant.JID, participant.PN} {
+			if !identity.IsEmpty() && identity.User == from.User && identity.Server == from.Server {
+				return participant.State == "connected"
+			}
+		}
+	}
+	return from.Server == types.DefaultUserServer
 }
 
 func (e *engine) installGroupEpoch(callID string, transactionID uint32, rawKey []byte) error {
@@ -485,11 +536,11 @@ func (e *engine) installGroupEpoch(callID string, transactionID uint32, rawKey [
 func (e *engine) distributeRequestedGroupEpoch(ctx context.Context, update groupCallUpdate) error {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/d9df3eb9d96ea5260ffcd4036b6669499a1c1bc2/datasheets/voip-group-key-epoch-fanout.md#L99-L162
 	self := e.c.wa.Store.GetLID()
-	recipients := groupRekeyRecipients(update, self)
-	rawKey := make([]byte, 32)
-	if _, err := rand.Read(rawKey); err != nil {
+	rawKey, err := e.groupEpochToDistribute(update.CallID, update.TransactionID)
+	if err != nil || rawKey == nil {
 		return err
 	}
+	recipients := groupRekeyRecipients(update, self)
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/9b9fdb7e5c4211cdc7c837abb6a9ae9c597e35c5/src/voip/facade.rs#L1735-L1802
 	// A device we can't encrypt for is skipped, not the whole fan-out: it can
 	// still ask for the epoch with an enc_rekey_retry.
@@ -539,6 +590,36 @@ func (e *engine) distributeRequestedGroupEpoch(ctx context.Context, update group
 	}
 	clear(rawKey)
 	return errors.Join(fanoutErrors...)
+}
+
+// groupEpochToDistribute is the key to send when the server asks us to key a
+// transaction: a new one, the one we hold when it asks again, or nil when the
+// call has moved on to a newer key.
+func (e *engine) groupEpochToDistribute(callID string, transactionID uint32) ([]byte, error) {
+	// Source of truth: WA Web VoIP wasm xITnYFuHrtk func 12837 (group_call_update.cc): a rekey request older than the current key's transaction is skipped.
+	e.mu.Lock()
+	m := e.calls[callID]
+	if m != nil && m.hasGroupEpoch {
+		held, current := bytes.Clone(m.groupRawEpoch), m.groupEpochTxID
+		e.mu.Unlock()
+		if transactionID < current {
+			clear(held)
+			e.c.log.Debug().Str("call_id", callID).Uint32("transaction_id", transactionID).
+				Uint32("current_transaction_id", current).Msg("rekey request is older than the group key; skipping it")
+			return nil, nil
+		}
+		if transactionID == current && len(held) == 32 {
+			return held, nil
+		}
+		clear(held)
+	} else {
+		e.mu.Unlock()
+	}
+	rawKey := make([]byte, 32)
+	if _, err := rand.Read(rawKey); err != nil {
+		return nil, err
+	}
+	return rawKey, nil
 }
 
 func groupRekeyRecipients(update groupCallUpdate, self types.JID) []types.JID {

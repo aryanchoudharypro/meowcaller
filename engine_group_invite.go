@@ -55,6 +55,17 @@ func groupInviteTargetMatches(participant groupCallParticipant, target, requeste
 	return false
 }
 
+// hasLeftGroupCall reports whether a roster state means the person is neither
+// in the call nor being rung, so they take up no place in it.
+func hasLeftGroupCall(state string) bool {
+	// Source of truth: WA Web VoIP wasm xITnYFuHrtk participant state mask 5233 (invalid, rejected, terminated, timedout, cancel_offer), which call_update_participants_in_group_call (func 12823) removes from the call.
+	switch state {
+	case "invalid", "rejected", "terminated", "timedout", "cancel_offer":
+		return true
+	}
+	return false
+}
+
 // groupInviteOfferRoster builds the roster an active-call invitation carries:
 // the participants currently connected, never the ones still ringing or gone.
 // existingOnly rings a roster member who is not connected; otherwise the
@@ -66,7 +77,7 @@ func groupInviteOfferRoster(
 ) ([]signaling.GroupCallParticipant, error) {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/d9f78b806f1f4ca80c8008caa5846e5d542c2c55/src/voip/facade.rs#L3480-L3563
 	var member *groupCallParticipant
-	connected := 0
+	connected, present := 0, 0
 	for i := range snapshot.Participants {
 		participant := &snapshot.Participants[i]
 		if member == nil && groupInviteTargetMatches(*participant, target, requested) {
@@ -75,8 +86,11 @@ func groupInviteOfferRoster(
 		if participant.State == "connected" {
 			connected++
 		}
+		if !hasLeftGroupCall(participant.State) {
+			present++
+		}
 	}
-	if !existingOnly && len(snapshot.Participants) >= groupCallMaxParticipants {
+	if !existingOnly && present >= groupCallMaxParticipants {
 		return nil, errors.New("meowcaller: group participant limit reached")
 	}
 	if snapshot.ConnectedLimit != 0 && connected >= int(snapshot.ConnectedLimit) {

@@ -7,6 +7,18 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — group keys and roster updates checked against WA's engine — `implemented`
+
+- Someone added to a running call is heard: the ack to the invite lists them without a PID, and the group_update that adds it carries the same transaction number. The media roster dropped it as a repeat, so they never got a receiver. A repeat that changes no receiver is still dropped.
+- A rekey request on an update that a newer roster overtook is answered when the update brings a newer relay, as `handle_group_update` (wasm `xITnYFuHrtk` func 13717) does. Before, nobody made that key.
+- The group key is only resent (`enc_rekey_retry`) to the device a connected participant is in the call on (`wa_call_send_rekey_request`, func 12702). Before, any device that named the call got it, also after leaving.
+- A group key is only taken from a connected participant (`handle_enc_rekey`, func 13635). One that comes before its roster waits for it and is checked then, so a key for a far-off transaction can no longer block the real ones.
+- A repeated rekey request sends the key in use again instead of a second key for the same transaction; one older than the current key is skipped.
+- People who left, declined or timed out no longer count toward the 32 participant limit.
+- An invite to someone with only their phone leaves out `<destination>` (`make_and_cache_offer`, func 13735).
+- Checked and left alone: the invite lists connected people only, as ours does, and WA's delayed send-key switch (`update_srtp_tx_delay`) defaults to off and is not in any voip_settings we have logged.
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine — only the answering device speaks for the callee — `implemented`
 
 - Once a device of the callee answers our 1:1 call, everything from their other devices is ignored, as WA's engine does (wasm `xITnYFuHrtk` func 13712, "ignore message from non active device of peer"): terminate, reject, mute, video, transport and relay latency. Before, a Decline on the callee's still ringing phone hung up the call a linked device had answered, and so did a ring timeout that came before the first audio, or from a linked device when the phone had answered.

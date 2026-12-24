@@ -288,11 +288,14 @@ func BuildGroupInviteOffer(params GroupInviteOfferParams) (waBinary.Node, error)
 	if params.Video {
 		children = append(children, videoGroupOfferNode())
 	}
-	children = append(children,
-		waBinary.Node{Tag: "net", Attrs: waBinary.Attrs{"medium": "2"}},
-		destinationTo(params.TargetDevices),
-		waBinary.Node{Tag: "group_info", Content: users},
-	)
+	children = append(children, waBinary.Node{Tag: "net", Attrs: waBinary.Attrs{"medium": "2"}})
+	// Someone with only their phone needs no device list: the user address in
+	// <call to> reaches it.
+	// Source of truth: WA Web VoIP wasm xITnYFuHrtk make_and_cache_offer (func 13735, handle_destination_device_on_send_offer lists devices only from two up) and serialize_offer (func 12314).
+	if len(params.TargetDevices) > 1 || params.TargetDevices[0].Device != 0 {
+		children = append(children, destinationTo(params.TargetDevices))
+	}
+	children = append(children, waBinary.Node{Tag: "group_info", Content: users})
 	return callWrap(params.To, nil, offerAction("offer", params.CallID, params.CallCreator, children)), nil
 }
 
