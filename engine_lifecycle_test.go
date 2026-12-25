@@ -767,14 +767,19 @@ func TestCallerTimeoutFollowsVoipSettings(t *testing.T) {
 
 func TestIncomingCallRingsOutAsMissed(t *testing.T) {
 	eng, call := testEngineWithIncomingCall("RING")
-	eng.sendCallNode = func(context.Context, waBinary.Node) error {
-		t.Fatal("ring-out sent a stanza")
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
 		return nil
 	}
 	var reason string
 	call.OnEnd(func(got string) { reason = got })
 
 	eng.endRingingIncoming(call)
+
+	if len(sent) != 1 || sent[0].GetChildren()[0].Tag != "terminate" || sent[0].GetChildren()[0].Attrs["reason"] != "timeout" {
+		t.Fatalf("sent %v, want one terminate with reason timeout", sent)
+	}
 
 	if call.State() != CallPhaseEnded || reason != "timeout" {
 		t.Fatalf("state = %d, reason %q; want Ended, timeout", call.State(), reason)

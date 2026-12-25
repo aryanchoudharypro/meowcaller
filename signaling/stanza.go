@@ -228,7 +228,7 @@ type TransportParams struct {
 }
 
 // BuildTransport builds <transport>: optional <te priority=1> then
-// <net medium=2 [protocol=0]> (protocol omitted only when type == "9").
+// <net medium=2 [protocol=0]> (protocol omitted for the type-only messages 7 and 9).
 func BuildTransport(p *TransportParams, log ...zerolog.Logger) waBinary.Node {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/wacore/src/voip/stanza.rs#L203-L243
 	lg := pickLog(log)
@@ -250,10 +250,10 @@ func BuildTransport(p *TransportParams, log ...zerolog.Logger) waBinary.Node {
 		children = append(children, waBinary.Node{Tag: "te", Attrs: waBinary.Attrs{"priority": "1"}, Content: p.RelayTe})
 	}
 	netAttrs := waBinary.Attrs{"medium": "2"}
-	if p.TransportMessageType == nil || *p.TransportMessageType != "9" {
+	if t := p.TransportMessageType; t == nil || (*t != "7" && *t != "9") {
 		netAttrs["protocol"] = "0"
 	} else {
-		lg.Trace().Msg("transport: type 9, omitting net protocol attr")
+		lg.Trace().Str("type", *t).Msg("transport: type-only message, omitting net protocol attr")
 	}
 	children = append(children, waBinary.Node{Tag: "net", Attrs: netAttrs})
 	return callWrap(p.To, nil, waBinary.Node{Tag: "transport", Attrs: attrs, Content: children})

@@ -121,6 +121,7 @@ func (e *engine) onWebP2PTransport(ev *events.CallTransport) bool {
 		}
 		e.c.log.Debug().Str("call_id", ev.CallID).Str("transport_type", typ).Str("p2p_cand_round", round).
 			Int("te_count", te).Msg("p2p: peer transport seen")
+		e.answerTransportProbe(ev, typ)
 		return false
 	}
 	t, err := signaling.ParseWebP2PTransport(*tr, e.c.log)
@@ -148,6 +149,38 @@ func (e *engine) onWebP2PTransport(ev *events.CallTransport) bool {
 		e.c.log.Debug().Err(err).Str("call_id", ev.CallID).Msg("p2p: remote transport not applied")
 	}
 	return true
+}
+
+// answerTransportProbe answers the type-only transports that ask for a reply in a
+// 1:1 call: a signaling probe (3) gets 9 and a request to go back to the direct
+// path (6) gets 7. WA's engine also pings its relays then; ours are pinged every
+// second anyway.
+func (e *engine) answerTransportProbe(ev *events.CallTransport, typ string) {
+	// Source of truth: WA Web VoIP wasm 42d4208f handle_transport (func 12675, transport.cc) and wa_transport_p2p_handle_signaling_probe (func 8899), answered by send_type_only_transport_message (func 12677); options.enable_signaling_probe_response
+	var answer string
+	switch typ {
+	case "3":
+		answer = "9"
+	case "6":
+		answer = "7"
+	default:
+		return
+	}
+	e.mu.Lock()
+	m := e.calls[ev.CallID]
+	if m == nil || m.group {
+		e.mu.Unlock()
+		return
+	}
+	creator := m.creator
+	e.mu.Unlock()
+	node := signaling.BuildTransport(&signaling.TransportParams{
+		CallID: ev.CallID, To: ev.From, CallCreator: creator, TransportMessageType: &answer,
+	})
+	node.Attrs["id"] = e.nextCallNodeID()
+	if err := e.transmitCallNode(context.Background(), node); err != nil {
+		e.c.log.Debug().Err(err).Str("call_id", ev.CallID).Str("type", answer).Msg("answer to transport probe failed")
+	}
 }
 
 // relaySTUNServers lists the call's relay addresses, as WA Web passes them to

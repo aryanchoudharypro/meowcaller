@@ -304,7 +304,7 @@ func (e *engine) noteJoinableLocked(callID string, m *engineCall, phase CallPhas
 		return false
 	}
 	switch reason {
-	case "group_call_ended", "accepted_elsewhere", CallEndJoinFailed:
+	case "group_call_ended", "accepted_elsewhere", "screened_elsewhere", CallEndJoinFailed:
 		return false
 	}
 	connected := connectedOthers(*m.groupUpdate, m.selfLID)
@@ -392,7 +392,7 @@ func (e *engine) onJoinableTerminate(callID, reason string, joinable bool) {
 	// The first terminate after an offline offer ends its ringing, as it
 	// would for a ringing call we missed live: only these reasons end the
 	// call itself.
-	if ringing && reason != "group_call_ended" && reason != "accepted_elsewhere" {
+	if ringing && reason != "group_call_ended" && reason != "accepted_elsewhere" && reason != "screened_elsewhere" {
 		return
 	}
 	if joinable && reason != "group_call_ended" {
@@ -521,7 +521,7 @@ func (e *engine) groupTerminateIgnored(callNode, action *waBinary.Node) string {
 		return ""
 	}
 	switch ag.OptionalString("reason") {
-	case "accepted_elsewhere", "rejected_elsewhere", "device_switch":
+	case "accepted_elsewhere", "screened_elsewhere", "rejected_elsewhere", "device_switch":
 		return ""
 	}
 	if txID := ag.OptionalString("transaction-id"); txID != "" {
@@ -553,7 +553,7 @@ func (e *engine) oneToOneTerminateIgnored(callNode, action *waBinary.Node) strin
 		return "linked_device_stopped_ringing"
 	}
 	switch action.AttrGetter().OptionalString("reason") {
-	case "accepted_elsewhere", "rejected_elsewhere", "device_switch":
+	case "accepted_elsewhere", "screened_elsewhere", "rejected_elsewhere", "device_switch":
 		return ""
 	}
 	e.mu.Lock()

@@ -1,12 +1,10 @@
 package meowcaller
 
 import (
-	"bytes"
 	"context"
 	"sync"
 	"testing"
 
-	"github.com/purpshell/meowcaller/signaling"
 	"github.com/rs/zerolog"
 	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
@@ -131,8 +129,8 @@ func TestPeerMuteV2DoesNotDoubleSendAccept(t *testing.T) {
 	}
 }
 
-// An answer on a standard-Opus call looks like WhatsApp for Windows' does: the
-// normal capability and no <voip_settings>. One that carried <voip_settings>
+// An answer looks like an official client's: no <capability>, no
+// <voip_settings>, and <metadata> only when the offer had it. One that carried <voip_settings>
 // was silently dropped by the server, so the caller never heard it answered.
 func TestOpusCallAcceptLooksLikeAnOfficialClients(t *testing.T) {
 	eng, call := testEngineWithIncomingCall("CID")
@@ -153,10 +151,8 @@ func TestOpusCallAcceptLooksLikeAnOfficialClients(t *testing.T) {
 		if child.Tag == "voip_settings" {
 			t.Fatal("the accept carries <voip_settings>, which the server drops")
 		}
-		if child.Tag == "capability" {
-			if blob, _ := child.Content.([]byte); !bytes.Equal(blob, signaling.CapabilityOffer) {
-				t.Fatalf("capability %x, want the normal offer %x", blob, signaling.CapabilityOffer)
-			}
+		if child.Tag == "capability" || child.Tag == "metadata" {
+			t.Fatalf("the accept carries <%s>", child.Tag)
 		}
 	}
 }

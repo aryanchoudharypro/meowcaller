@@ -92,3 +92,10 @@ func TestParseVoipSettingsRelayTimeoutsAndNack(t *testing.T) {
 		t.Fatal("absent settings read as set")
 	}
 }
+
+func TestVoipSettingsReadVideoNumberingAndBuckets(t *testing.T) {
+	vs, err := ParseVoipSettings([]byte(`{"options":{"video_state_txn_id_send_enabled":"true","video_state_txn_id_recv_enforce":"1"},"test":{"bucket_id_list":"164285,165581"}}`))
+	if err != nil || !vs.VideoTxnSend || !vs.VideoTxnEnforce || vs.ABTestBuckets != "164285,165581" {
+		t.Fatalf("settings = %+v (%v)", vs, err)
+	}
+}

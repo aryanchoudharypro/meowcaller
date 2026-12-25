@@ -7,6 +7,21 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — ringing, answering and video state as WA Web does them — `implemented`
+
+- An offer repeated for a call we already have, or for one that ended, was declined or was terminated before, no longer rings. The last 30 ended calls are remembered with their group transaction, so a newer group invite to the same call still rings (`message_buffer.cc`, wasm `42d4208f` func 12709).
+- Offers ring until 90 s after they were placed, 45 s for a group call, also when they come from the offline queue on reconnect (`canCallOfferStillRing`). It was 30 s, and never for an offline offer.
+- 1:1 offers with a silence reason that never rings (`privacy`, `scheduled`, `lightweight` and the like) don't ring, as group ones already did. `IsSilentOffer` tells an app which those are.
+- A 1:1 offer without a key (`CallOffer.NoKey`) is left to the app's missed call log; whatsmeow declines it with `no-raw-e2e`.
+- A linked device of ours that is only busy no longer stops the ringing here; our phone, or a plain decline, still does (`handle_accept_reject_for_callee`, func 12718).
+- A 1:1 call that rings out sends the caller `<terminate reason="timeout">`.
+- The 1:1 accept has no `<capability>`, and `<metadata>` only when the offer had it, with our own `test.bucket_id_list` instead of a fixed pair.
+- `<video state>` stanzas are numbered with `transaction-id` when the server's settings ask for it, and one that is older than the last from the same person is dropped. One from another device of ours is ignored.
+- A transport probe (type 3) is answered with type 9, and type 6 with type 7.
+- `Client.SetIgnoreOffer` lets an app drop an offer before anything is sent for it, for calls in a restricted chat.
+- `screened_elsewhere` counts as answered on another device.
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine — count the peer's video reports — `implemented`
 
 - `MediaStats.PeerVideoReports` counts the peer's reports about our video, so an app can raise its video bitrate while reports stay clean. The loss percentage alone doesn't change then, and looks the same as no reports at all.

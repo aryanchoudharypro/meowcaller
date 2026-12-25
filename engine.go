@@ -51,6 +51,9 @@ type engine struct {
 	// contact (WA skips P2P for one who is not); nil means not.
 	protectIP       atomic.Bool
 	callerIsContact atomic.Pointer[func(types.JID) bool]
+	// ignoreOffer is asked about each incoming offer before anything is sent
+	// for it; see Client.SetIgnoreOffer.
+	ignoreOffer atomic.Pointer[func(*events.CallOffer) bool]
 	// joinable holds the group calls we're invited to but not in, keyed by
 	// call-id; onJoinable is told whenever it changes.
 	joinable   map[string]JoinableCall
@@ -66,6 +69,8 @@ type engine struct {
 	// terminateJoinable records, per call-id, a raw terminate's joinable flag
 	// until whatsmeow's CallTerminate event for it arrives.
 	terminateJoinable map[string]bool
+	// ended remembers calls that are over, so a repeated offer doesn't ring.
+	ended endedCalls
 	// lastMaxAudioRate is the audio rate the server's latest <voip_settings>
 	// allowed (16000 unless it turned super-wideband on). An outgoing offer
 	// goes out before its own call's settings arrive, so it advertises this.
@@ -115,6 +120,18 @@ type engineCall struct {
 	lonelyTimer         *time.Timer
 	offerSentAt         time.Time
 	sentCallerTransport bool // our <transport> answering the callee's accept went out
+
+	// offerMetadata says the offer carried <metadata>, which our accept then
+	// answers with abtestBuckets, the voip_settings test.bucket_id_list.
+	offerMetadata bool
+	abtestBuckets string
+	// videoTxnSend and videoTxnEnforce are the voip_settings that number
+	// <video state> stanzas; videoTxnOut is the last number we sent and
+	// videoTxnIn the last one seen from each participant.
+	videoTxnSend    bool
+	videoTxnEnforce bool
+	videoTxnOut     uint32
+	videoTxnIn      map[string]uint32
 
 	direction  CallDirection
 	codec      AudioCodec // audio codec for this call: voip_settings, gated by the peer's capability
@@ -475,8 +492,8 @@ func (e *engine) transitionVideo(callID string, transition int) error {
 	}
 
 	build := func(state int, dec string, orientation *int) waBinary.Node {
-		return signaling.BuildVideoStateWithParams(signaling.VideoStateParams{
-			CallID: callID, To: to, CallCreator: creator, WrapperID: e.nextCallNodeID(),
+		return e.videoStateNode(signaling.VideoStateParams{
+			CallID: callID, To: to, CallCreator: creator,
 			State: state, Dec: dec, DeviceOrientation: orientation,
 		})
 	}
@@ -538,8 +555,8 @@ func (e *engine) sendGroupVideoState(callID string, to, creator types.JID, trans
 		return nil
 	}
 	orientation := 0
-	node := signaling.BuildVideoStateWithParams(signaling.VideoStateParams{
-		CallID: callID, To: to, CallCreator: creator, WrapperID: e.nextCallNodeID(),
+	node := e.videoStateNode(signaling.VideoStateParams{
+		CallID: callID, To: to, CallCreator: creator,
 		State: signaling.VideoStateUpgradeRequest, Dec: signaling.VideoDecRequest, DeviceOrientation: &orientation,
 	})
 	if err := e.transmitCallNode(context.Background(), node); err != nil {
@@ -591,8 +608,8 @@ func (e *engine) setVideoEnabled(callID string, enabled bool) error {
 		if enabled {
 			state, dec = signaling.VideoStateEnabled, signaling.VideoStateDecH264
 		}
-		err = e.transmitCallNode(context.Background(), signaling.BuildVideoStateWithParams(signaling.VideoStateParams{
-			CallID: callID, To: to, CallCreator: creator, WrapperID: e.nextCallNodeID(),
+		err = e.transmitCallNode(context.Background(), e.videoStateNode(signaling.VideoStateParams{
+			CallID: callID, To: to, CallCreator: creator,
 			State: state, Dec: dec,
 		}))
 	}
@@ -642,8 +659,8 @@ func (e *engine) setVideoOrientation(callID string, orientation int) error {
 	if sender != nil {
 		sender.setOrientation(orientation)
 	}
-	node := signaling.BuildVideoStateWithParams(signaling.VideoStateParams{
-		CallID: callID, To: to, CallCreator: creator, WrapperID: e.nextCallNodeID(),
+	node := e.videoStateNode(signaling.VideoStateParams{
+		CallID: callID, To: to, CallCreator: creator,
 		State: signaling.VideoStateEnabled, DeviceOrientation: &orientation,
 	})
 	return e.transmitCallNode(context.Background(), node)
@@ -808,8 +825,7 @@ func (e *engine) armCalleeRingTimeout(m *engineCall, call *Call) {
 }
 
 // endRingingIncoming drops an incoming call that is still ringing once the
-// callee ringing timeout passes. Nothing is sent: the caller ends the call on
-// its own timeout.
+// callee ringing timeout passes, telling a 1:1 caller it timed out.
 func (e *engine) endRingingIncoming(call *Call) {
 	// Source of truth: WA Web WAWebVoipHandleNativeCallEvent ("voip: callee ringing timeout fired", 60 s in CallState.ReceivedCall).
 	if call == nil || call.State() != CallPhaseRinging {
@@ -820,13 +836,23 @@ func (e *engine) endRingingIncoming(call *Call) {
 		return
 	}
 	e.mu.Lock()
-	answered := m.answered
+	answered, group := m.answered, m.group
+	to, creator := m.from, m.creator
 	e.mu.Unlock()
 	if answered {
 		return
 	}
 	e.c.log.Info().Str("call_id", call.id).Msg("incoming call rang out; ending it as missed")
 	e.finishCall(call.id, "timeout")
+	if group {
+		return
+	}
+	reason := "timeout"
+	term := signaling.BuildTerminate(&signaling.TerminateParams{CallID: call.id, To: to, CallCreator: creator, Reason: &reason})
+	term.Attrs["id"] = e.nextCallNodeID()
+	if err := e.transmitCallNode(context.Background(), term); err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", call.id).Msg("send ring timeout terminate failed")
+	}
 }
 
 // endUnanswered hangs up a call we placed that nobody picked up, telling the
@@ -870,38 +896,57 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 		e.forgetJoinable(ev.CallID, "ended_offer")
 		return
 	}
-	// Offline replay: on reconnect the server re-delivers call stanzas queued
-	// while we were away, marking each <call> with an `offline` attribute.
-	// WA Web never rings for those (offerReceivedWhileOffline: no alert, no
-	// call window), it only logs a missed call. whatsmeow sends no preaccept
-	// for them either, so there is nothing here to answer. A group call may
-	// still be going on, though, so it can be joined.
+	var group *groupCallUpdate
+	if isGroup {
+		update := groupCallUpdateFromSignaling(*groupSnapshot)
+		group = &update
+	}
+	if ignore := e.ignoreOffer.Load(); ignore != nil && (*ignore)(ev) {
+		e.c.log.Info().Str("call_id", ev.CallID).Msg("offer ignored by the app")
+		return
+	}
+	// Someone can wave from the voice chat we are in, so a silent offer for the
+	// current call still goes through.
+	if why := e.repeatedOffer(ev.CallID, group); why != "" && !(why == "current_call" && isSilentOffer(ev.Data)) {
+		e.c.log.Info().Str("call_id", ev.CallID).Str("why", why).Msg("ignoring repeated offer")
+		return
+	}
 	// An offer the server held past WA's expiry (90 s, 45 s for a group call)
-	// is not rung either; WA's engine logs it as missed.
-	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj wa_call_is_offer_expired (func 13722, message_utils.cc)
-	if ev.Offline || ev.OfferExpired(isGroup) {
+	// is only logged as missed, whether it came live or from the offline queue
+	// on reconnect. whatsmeow sends no preaccept for it either, so there is
+	// nothing here to answer. A group call may still be going on, though, so
+	// it can be joined.
+	// Source of truth: WA Web WAWebVoipCallOfferRingWindow canCallOfferStillRing
+	// Source of truth: WA Web VoIP wasm 42d4208f wa_call_is_offer_expired (func 12724, message_utils.cc)
+	if ev.OfferExpired(isGroup) {
 		e.c.log.Info().Str("call_id", ev.CallID).Bool("offline", ev.Offline).Dur("queued", ev.Queued).
-			Msg("ignoring offer replayed from the offline queue or held past its expiry")
+			Msg("ignoring offer held past its expiry")
 		if isGroup {
-			e.noteOfflineJoinable(ev, groupCallUpdateFromSignaling(*groupSnapshot), offerIsVoiceChat(ev.Data))
+			e.noteOfflineJoinable(ev, *group, offerIsVoiceChat(ev.Data))
 		}
 		return
 	}
 	// A silent offer (<silence reason=...>) never rings: vc_init says a voice
-	// chat started, vc_wave/vc_wave_all and wave say someone wants us to join.
+	// chat started, vc_wave/vc_wave_all and wave say someone wants us to join,
+	// privacy that the caller is silenced.
 	// WA's engine turns it into a missed-call or wave event and never
 	// preaccepts it; the server answers a preaccept with error 403 and a
 	// terminate. The call can still be joined.
-	if isGroup && isSilentOffer(ev.Data) {
+	if isSilentOffer(ev.Data) {
+		if !isGroup {
+			reason, _ := signaling.OfferSilence(ev.Data)
+			e.c.log.Info().Str("call_id", ev.CallID).Str("reason", reason).Msg("silent offer; not ringing")
+			return
+		}
 		voiceChat := offerIsVoiceChat(ev.Data)
 		e.c.log.Info().Str("call_id", ev.CallID).Bool("voice_chat", voiceChat).
 			Msg("silent group offer; recording it as joinable")
-		e.noteOfflineJoinable(ev, groupCallUpdateFromSignaling(*groupSnapshot), voiceChat)
+		e.noteOfflineJoinable(ev, *group, voiceChat)
 		e.notifyWave(ev)
 		return
 	}
 	if isGroup {
-		e.onGroupOffer(ev, groupCallUpdateFromSignaling(*groupSnapshot))
+		e.onGroupOffer(ev, *group)
 		return
 	}
 
@@ -922,7 +967,7 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 	// second decrypt of identical ciphertext fails with "old counter" and
 	// silently drops every incoming call.
 	callKey := ev.CallKey
-	if len(callKey) == 0 {
+	if ev.NoKey || len(callKey) == 0 {
 		e.c.log.Warn().Str("call_id", ev.CallID).Msg("offer carried no callKey")
 		return
 	}
@@ -952,6 +997,7 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 	m.creator = ev.CallCreator
 	m.from = ev.From
 	m.direction = CallDirectionIncoming
+	m.offerMetadata = findChild(ev.Data, "metadata") != nil
 	// A <video> child marks a call that starts with both video directions enabled.
 	isVideo := signaling.OfferHasVideo(ev.Data)
 	m.setLocalVideo(isVideo)
@@ -989,15 +1035,19 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 	}
 }
 
-// isSilentOffer reports whether an offer is lightweight="1" with a <silence>
-// child, or carries a voice chat silence reason.
+// IsSilentOffer reports whether WhatsApp shows an offer without ringing: its
+// <silence> reason is one that never rings, or it is lightweight="1" with a
+// <silence> child.
+func IsSilentOffer(offer *waBinary.Node) bool { return isSilentOffer(offer) }
+
 func isSilentOffer(offer *waBinary.Node) bool {
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
+	// Source of truth: WA Web WAWebVoipCallOfferRingWindow canCallOfferStillRing
 	if offer == nil {
 		return false
 	}
 	reason, _ := signaling.OfferSilence(offer)
-	if signaling.IsVoiceChatSilence(reason) || reason == signaling.SilenceWave {
+	if signaling.SilenceNeverRings(reason) {
 		return true
 	}
 	if offer.AttrGetter().OptionalString("lightweight") != "1" {
@@ -1172,24 +1222,24 @@ func (e *engine) sendAccept(callID string, to, creator types.JID) {
 	}
 	isVideo := m.localVideo || m.remoteVideo
 	m.acceptPending = false
+	var metadata waBinary.Attrs
+	if m.offerMetadata {
+		metadata = waBinary.Attrs{"peer_abtest_bucket_id_list": m.abtestBuckets}
+	}
 	e.mu.Unlock()
 
 	// The answer looks like an official client's whatever codec the call is on:
-	// the normal <capability> (MLow bit set) and no <voip_settings>. WhatsApp
-	// for Windows answers a standard-Opus call exactly so. An accept that
-	// carried <voip_settings> (whatsapp-rust #1050's standard-Opus answer) was
-	// dropped by the server on 2026-11-14: never acked, never relayed to our
-	// other devices, so the caller kept ringing until our phone rejected it.
-	// The codec is the call's voip_settings, which both ends get from the server.
-	acceptCapability := signaling.CapabilityOffer
-	var acceptVoipSettings []byte
+	// no <capability> (the preaccept carried it) and no <voip_settings>. An
+	// accept that carried <voip_settings> (whatsapp-rust #1050's standard-Opus
+	// answer) was dropped by the server on 2026-11-14: never acked, never
+	// relayed to our other devices, so the caller kept ringing until our phone
+	// rejected it. The codec is the call's voip_settings, which both ends get
+	// from the server.
 	accept := signaling.BuildAccept(&signaling.AcceptParams{
 		CallID: callID, To: to, CallCreator: creator,
-		AudioRates:   e.ownAnswerRates(callID),
-		Metadata:     waBinary.Attrs{"peer_abtest_bucket_id_list": "125208,94276"},
-		Capability:   acceptCapability,
-		VoipSettings: acceptVoipSettings,
-		Video:        isVideo,
+		AudioRates: e.ownAnswerRates(callID),
+		Metadata:   metadata,
+		Video:      isVideo,
 	})
 	accept.Attrs["id"] = e.c.wa.DangerousInternals().GenerateRequestID()
 	if err := e.transmitCallNode(context.Background(), accept); err != nil {
@@ -1605,6 +1655,12 @@ func (e *engine) onReject(ev *events.CallReject) {
 			Msg("ignoring reject from a device of the callee that did not answer")
 		return
 	}
+	if m.direction == CallDirectionIncoming && e.isOwnUser(ev.From) && rejectSpeaksForOneDevice(ev.From, reason) {
+		// Source of truth: WA Web VoIP wasm 42d4208f handle_accept_reject_for_callee (func 12718): a linked device that gives a reason only speaks for itself; our phone, or a plain decline, ends the call.
+		e.c.log.Info().Str("call_id", ev.CallID).Str("from", ev.From.String()).Str("reason", reason).
+			Msg("another linked device of ours can't take the call; still ringing")
+		return
+	}
 	e.c.log.Info().
 		Str("call_id", ev.CallID).
 		Str("from", ev.From.String()).
@@ -1696,6 +1752,8 @@ func (e *engine) applyVoipSettingsCodec(m *engineCall, node *waBinary.Node, call
 			m.localCodec = selectAudioCodec(vs)
 			m.maxAudioRate = vs.MaxAudioRate()
 			m.p2pSettings = p2p.VoipSettings{DisableP2P: vs.DisableP2P, EnableWebP2P: vs.EnableWebP2P}
+			m.abtestBuckets = vs.ABTestBuckets
+			m.videoTxnSend, m.videoTxnEnforce = vs.VideoTxnSend, vs.VideoTxnEnforce
 			m.edgerayDTLSActive = vs.EdgerayDTLSActive
 			if m.relay != nil {
 				m.relay.edgerayDTLSActive = vs.EdgerayDTLSActive
@@ -2120,6 +2178,7 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 				}
 				return true
 			}
+			e.noteTerminated(callNode, &kids[0])
 		}
 		return false
 	case "mute_v2":
@@ -2177,7 +2236,11 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 		// sender, which then cancels the upgrade after ~5s before streaming any video.
 		e.ackVideoStanza(callNode)
 		if !otherDevice {
-			e.onVideoStanza(&kids[0])
+			if why := e.videoStateIgnored(callNode, &kids[0]); why != "" {
+				e.c.log.Debug().Str("call_id", kids[0].AttrGetter().OptionalString("call-id")).Str("why", why).Msg("ignoring video state")
+			} else {
+				e.onVideoStanza(&kids[0])
+			}
 		}
 		return true
 	}
@@ -2255,8 +2318,8 @@ func (e *engine) onVideoStanza(v *waBinary.Node) {
 	e.mu.Unlock()
 	if announceEnabled {
 		orientation := 0
-		node := signaling.BuildVideoStateWithParams(signaling.VideoStateParams{
-			CallID: callID, To: to, CallCreator: creator, WrapperID: e.nextCallNodeID(),
+		node := e.videoStateNode(signaling.VideoStateParams{
+			CallID: callID, To: to, CallCreator: creator,
 			State: signaling.VideoStateEnabled, DeviceOrientation: &orientation,
 		})
 		if err := e.transmitCallNode(context.Background(), node); err != nil {
@@ -2335,6 +2398,9 @@ func (e *engine) finishCall(callID, reason string) {
 	m := e.calls[callID]
 	if m != nil {
 		delete(e.calls, callID)
+		if !m.group && !m.link {
+			e.ended.add(callID, -1)
+		}
 	}
 	var cancel, waitingRoomCancel, heartbeatCancel context.CancelFunc
 	var call *Call

@@ -16,7 +16,8 @@ func TestIsSilentOffer(t *testing.T) {
 		{"silent lightweight", &waBinary.Node{Tag: "offer", Attrs: waBinary.Attrs{"lightweight": "1"}, Content: []waBinary.Node{silence}}, true},
 		{"lightweight that rings", &waBinary.Node{Tag: "offer", Attrs: waBinary.Attrs{"lightweight": "1"}}, false},
 		{"voice chat notice without lightweight", &waBinary.Node{Tag: "offer", Attrs: waBinary.Attrs{}, Content: []waBinary.Node{silence}}, true},
-		{"other silence without lightweight", &waBinary.Node{Tag: "offer", Attrs: waBinary.Attrs{}, Content: []waBinary.Node{{Tag: "silence", Attrs: waBinary.Attrs{"reason": "privacy"}}}}, false},
+		{"silenced caller without lightweight", &waBinary.Node{Tag: "offer", Attrs: waBinary.Attrs{}, Content: []waBinary.Node{{Tag: "silence", Attrs: waBinary.Attrs{"reason": "privacy"}}}}, true},
+		{"silence that still rings", &waBinary.Node{Tag: "offer", Attrs: waBinary.Attrs{}, Content: []waBinary.Node{{Tag: "silence", Attrs: waBinary.Attrs{"reason": "screensharing"}}}}, false},
 		{"nil", nil, false},
 	}
 	for _, c := range cases {

@@ -59,6 +59,7 @@ type VideoStateParams struct {
 	State             int
 	Dec               string
 	DeviceOrientation *int
+	TransactionID     uint32 // 0 = absent
 }
 
 func BuildVideoStateWithParams(params VideoStateParams) waBinary.Node {
@@ -75,6 +76,10 @@ func BuildVideoStateWithParams(params VideoStateParams) waBinary.Node {
 	}
 	if params.DeviceOrientation != nil {
 		attrs["device_orientation"] = strconv.Itoa(*params.DeviceOrientation)
+	}
+	// Source of truth: WA Web VoIP wasm 42d4208f serialize_video_state (func 4397): transaction-id only above 0.
+	if params.TransactionID > 0 {
+		attrs["transaction-id"] = strconv.FormatUint(uint64(params.TransactionID), 10)
 	}
 	video := waBinary.Node{Tag: "video", Attrs: attrs}
 	return waBinary.Node{Tag: "call", Attrs: waBinary.Attrs{"to": params.To, "id": params.WrapperID}, Content: []waBinary.Node{video}}

@@ -31,6 +31,19 @@ func IsVoiceChatSilence(reason string) bool {
 	return false
 }
 
+// SilenceNeverRings reports whether an offer with this silence reason is never
+// rung, in a 1:1 or a group call.
+func SilenceNeverRings(reason string) bool {
+	// Source of truth: WA Web WAWebVoipCallOfferRingWindow canCallOfferStillRing
+	switch reason {
+	case "added_as_link_creator", "added_for_device_switching", "group_chat_add", "group_setting",
+		"lightweight", "privacy", "scheduled",
+		SilenceVoiceChatInit, SilenceVoiceChatWave, SilenceVoiceChatWaveAll, SilenceWave:
+		return true
+	}
+	return false
+}
+
 // OfferSilence reads an offer's <silence reason=...> child and its
 // is_first_wave flag; reason is empty when the offer rings normally.
 func OfferSilence(offer *waBinary.Node) (reason string, firstWave bool) {

@@ -92,6 +92,12 @@ type VoipSettings struct {
 	// AudioNackMaxAgeMs rc.audio_nack_max_jb_delay; 0 if absent.
 	AudioNackMaxSeqs  int
 	AudioNackMaxAgeMs int
+	// ABTestBuckets mirrors test.bucket_id_list.
+	ABTestBuckets string
+	// VideoTxnSend and VideoTxnEnforce mirror
+	// options.video_state_txn_id_send_enabled and video_state_txn_id_recv_enforce.
+	VideoTxnSend    bool
+	VideoTxnEnforce bool
 }
 
 // MaxAudioRate is the highest audio sampling rate these settings let a call
@@ -204,7 +210,12 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 			AudioNack              *flexString `json:"enable_hbh_nack_audio"`
 			VideoNack              *flexString `json:"enable_hbh_nack_video"`
 			AudioNackMaxSeqs       flexString  `json:"audio_nack_max_seq_req"`
+			VideoTxnSend           flexString  `json:"video_state_txn_id_send_enabled"`
+			VideoTxnEnforce        flexString  `json:"video_state_txn_id_recv_enforce"`
 		} `json:"options"`
+		Test struct {
+			BucketIDList flexString `json:"bucket_id_list"`
+		} `json:"test"`
 		AudioInit struct {
 			DriverSamplingRateMax flexString `json:"driver_sampling_rate_max"`
 		} `json:"audio_init"`
@@ -234,6 +245,9 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 		DTX:                      settingIsOn(string(doc.RC.DTX)),
 		DTXStartMs:               atoiOrZero(string(doc.Options.DTXStartMs)),
 		MaxAudioResends:          atoiOrZero(string(doc.Options.MaxAudioResends)),
+		ABTestBuckets:            string(doc.Test.BucketIDList),
+		VideoTxnSend:             settingIsOn(string(doc.Options.VideoTxnSend)),
+		VideoTxnEnforce:          settingIsOn(string(doc.Options.VideoTxnEnforce)),
 		NetHealthOff:             doc.Options.NetHealthMonitor != nil && !settingIsOn(string(*doc.Options.NetHealthMonitor)),
 		NetHealthSamples:         atoiOrZero(string(doc.Options.NetHealthSamples)),
 		NetHealthMaxBanners:      atoiOrZero(string(doc.Options.NetHealthMaxBanners)),
