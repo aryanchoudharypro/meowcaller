@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — count the peer's video reports — `implemented`
+
+- `MediaStats.PeerVideoReports` counts the peer's reports about our video, so an app can raise its video bitrate while reports stay clean. The loss percentage alone doesn't change then, and looks the same as no reports at all.
+- Unit test passes; NOT VALIDATED live.
+
 ### engine — group keys and roster updates checked against WA's engine — `implemented`
 
 - Someone added to a running call is heard: the ack to the invite lists them without a PID, and the group_update that adds it carries the same transaction number. The media roster dropped it as a repeat, so they never got a receiver. A repeat that changes no receiver is still dropped.

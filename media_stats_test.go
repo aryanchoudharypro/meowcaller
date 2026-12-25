@@ -75,3 +75,14 @@ func TestSilenceReasonUsesDominance(t *testing.T) {
 		t.Fatal("delta went negative")
 	}
 }
+
+func TestPeerVideoReportsCountsCleanReports(t *testing.T) {
+	var counters mediaStatsCounters
+	for range 3 {
+		counters.observePeerVideoLoss(0)
+	}
+	stats := counters.snapshot()
+	if stats.PeerVideoReports != 3 || stats.PeerReportedVideoLossPercent != 0 {
+		t.Fatalf("got %d reports at %d%% loss, want 3 at 0%%", stats.PeerVideoReports, stats.PeerReportedVideoLossPercent)
+	}
+}

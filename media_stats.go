@@ -56,6 +56,9 @@ type MediaStats struct {
 	// PeerReportedVideoLossPercent is the same for our outbound video
 	// (smoothed, 0-100), for a sender to size its video bitrate by.
 	PeerReportedVideoLossPercent uint32
+	// PeerVideoReports counts the reports PeerReportedVideoLossPercent came
+	// from, so a sender can tell another clean report from no report at all.
+	PeerVideoReports uint32
 	// RelayEstimatedBitrateBps is the latest bandwidth the relay's REMB says
 	// our uplink carries, 0 until the relay has sent one.
 	RelayEstimatedBitrateBps uint64
@@ -120,7 +123,7 @@ type AudioHealth struct {
 type mediaStatsCounters struct {
 	rtpReceived, payloadUnexpected, unprotectFailed, framesDecoded, framesSent atomic.Uint32
 	framesConcealed, offPointDropped, inactiveOrSID, standardOpus              atomic.Uint32
-	peerLossPercent                                                            atomic.Uint32
+	peerLossPercent, peerVideoReports                                          atomic.Uint32
 	peerVideoLossPercent, relayRTCPReceived, relayRTCPRejected, videoResent    atomic.Uint32
 	relayBitrateBps, peerDownlinkBps                                           atomic.Uint64
 	carriedAudio, videoRepairs, videoRecovered, videoGapsSkipped               atomic.Uint32
@@ -152,6 +155,7 @@ func (s *mediaStatsCounters) observePeerVideoLoss(fraction uint8) {
 	now := (uint32(fraction)*100 + 255) / 256
 	old := s.peerVideoLossPercent.Load()
 	s.peerVideoLossPercent.Store((old + now + 1) / 2)
+	s.peerVideoReports.Add(1)
 }
 
 func (s *mediaStatsCounters) snapshot() MediaStats {
@@ -173,6 +177,7 @@ func (s *mediaStatsCounters) snapshot() MediaStats {
 		AudioPacketsRecoveredLate:    s.audioLateRecovered.Load(),
 		PeerReportedLossPercent:      s.peerLossPercent.Load(),
 		PeerReportedVideoLossPercent: s.peerVideoLossPercent.Load(),
+		PeerVideoReports:             s.peerVideoReports.Load(),
 		RelayEstimatedBitrateBps:     s.relayBitrateBps.Load(),
 		PeerDownlinkBitrateBps:       s.peerDownlinkBps.Load(),
 		RelayRTCPReceived:            s.relayRTCPReceived.Load(),
