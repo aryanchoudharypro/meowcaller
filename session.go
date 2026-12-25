@@ -323,6 +323,13 @@ func NewMediaPipeline(callKey []byte, selfJID, peerJID string, ssrc, samplesPerP
 	}, nil
 }
 
+// SendRoc is the rollover counter the last packet was encrypted with.
+func (p *MediaPipeline) SendRoc() uint32 {
+	p.sendMu.Lock()
+	defer p.sendMu.Unlock()
+	return p.sendRoc.Current()
+}
+
 // ProtectAudio wraps an Opus payload in an RTP WARP header, E2E-SRTP encrypts, and
 // appends the WARP MI tag.
 func (p *MediaPipeline) ProtectAudio(opusPayload []byte) ([]byte, error) {
@@ -478,12 +485,17 @@ func (p *MediaPipeline) unprotectAudio(packet []byte) (rtp.RtpHeader, []byte, bo
 	keys, onPrevKeys := &p.recvKeys, false
 	if !srtp.VerifyWarpMITag(keys.AuthKey[:], withoutTag, roc, p.warpMITagLen, tag, p.log) {
 		prev, ok := p.prevRecvKeysLocked()
-		if !ok || !srtp.VerifyWarpMITag(prev.AuthKey[:], withoutTag, roc, p.warpMITagLen, tag, p.log) {
+		if ok && srtp.VerifyWarpMITag(prev.AuthKey[:], withoutTag, roc, p.warpMITagLen, tag, p.log) {
+			keys, onPrevKeys = prev, true
+		} else if roc, ok = p.recvRoc.FindRoc(header.SequenceNumber, func(roc uint32) bool {
+			return srtp.VerifyWarpMITag(p.recvKeys.AuthKey[:], withoutTag, roc, p.warpMITagLen, tag)
+		}); ok {
+			p.log.Info().Uint32("ssrc", header.Ssrc).Uint32("roc", roc).Msg("found the sender's rollover counter")
+		} else {
 			p.recvMu.Unlock()
-			p.log.Debug().Uint32("ssrc", header.Ssrc).Uint16("seq", header.SequenceNumber).Uint32("roc", roc).Msg("unprotect: WARP MI authentication failed")
+			p.log.Debug().Uint32("ssrc", header.Ssrc).Uint16("seq", header.SequenceNumber).Msg("unprotect: WARP MI authentication failed")
 			return rtp.RtpHeader{}, nil, false, false
 		}
-		keys, onPrevKeys = prev, true
 	}
 	p.recvRoc.CommitRoc(roc, header.SequenceNumber)
 	plain, err := srtp.CryptPayload(keys, header.Ssrc, header.SequenceNumber, roc, withoutTag[headerLen:])

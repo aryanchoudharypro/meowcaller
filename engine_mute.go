@@ -168,6 +168,10 @@ func inCallDevice(p groupCallParticipant) types.JID {
 	return p.JID.ToNonAD()
 }
 
+// tellROCFor is how long our audio packets carry their rollover counter after
+// someone joined.
+const tellROCFor = 4 * time.Second
+
 // announceMuteToNewPeers sends our mute state to each participant that has
 // connected since we last told them, as WA's engine does when it sets up a
 // participant's audio stream (create_and_connect_audio_stream_for_participant
@@ -206,6 +210,7 @@ func (e *engine) announceMuteToNewPeers(callID string) {
 	if len(fresh) == 0 {
 		return
 	}
+	call.tellROCUntil.Store(time.Now().Add(tellROCFor).UnixMilli())
 	state := muteStateAttr(call.IsMuted())
 	for _, peer := range fresh {
 		node := signaling.BuildMuteV2(callID, peer, creator, state)

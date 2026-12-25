@@ -7,6 +7,13 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### relay, session, engine — voice after someone joins, long calls — `implemented`
+
+- Packets the relay hands on with a header length we had not seen before were dropped; the header's own length is used now (`wa_serialize_warp_message_s`, wasm `42d4208f` func 11008).
+- Someone who joined a group call more than about 65 minutes after it began could not decrypt our audio: its rollover counter was past 0 and we never told them. As WA's engine does, our audio carries the counter for 4 s after each join (`set_send_attr_options`, func 11000).
+- The other way round, joining a call that has run that long finds the counter of each sender, and a sender that starts its numbers over is followed.
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine, signaling — group calls: adding people, breaking voices — `implemented`
 
 - An invite into a call that is a group already no longer carries each user's `state`; WA's engine writes it only when the invite turns a 1:1 call into a group (`make_and_cache_offer`, `add_user_child`). With it the server answered invites from two connected people and never one from three or more, so nobody rang. The invite also carries `group-jid` for a call bound to a group and the invitee's `<privacy>` token.

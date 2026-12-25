@@ -92,3 +92,26 @@ func TestUnwrapGroupForwardingPacketRejectsMalformed(t *testing.T) {
 		}
 	}
 }
+
+func TestUnwrapGroupForwardingPacketTakesAnyAttributeLength(t *testing.T) {
+	inner := []byte{0x90, 0x78, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2}
+	for _, words := range []int{1, 3, 5, 6, 9} {
+		packet := append(make([]byte, 4+2*words), inner...)
+		packet[0], packet[1] = 0x09, byte(words)
+		got, wrapped, valid := UnwrapGroupForwardingPacket(packet)
+		if !wrapped || !valid || !bytes.Equal(got, inner) {
+			t.Errorf("%d words: got %x, wrapped %v, valid %v", words, got, wrapped, valid)
+		}
+	}
+}
+
+func TestWrapWithROC(t *testing.T) {
+	inner := []byte{0x90, 0x78, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2}
+	packet := WrapWithROC(inner, 0x01020304, 0xabcd)
+	if want := []byte{0x09, 3, 0xab, 0xcd, 0x40, 1, 2, 3, 4, 0}; !bytes.Equal(packet[:10], want) {
+		t.Fatalf("header = %x, want %x", packet[:10], want)
+	}
+	if got, wrapped, valid := UnwrapGroupForwardingPacket(packet); !wrapped || !valid || !bytes.Equal(got, inner) {
+		t.Fatalf("unwrapped to %x, wrapped %v, valid %v", got, wrapped, valid)
+	}
+}

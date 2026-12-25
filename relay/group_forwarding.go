@@ -1,5 +1,7 @@
 package relay
 
+import "encoding/binary"
+
 const groupForwardingMarker byte = 0x09
 
 // UnwrapGroupForwardingPacket removes a captured multi-participant relay
@@ -12,19 +14,34 @@ func UnwrapGroupForwardingPacket(data []byte) (payload []byte, wrapped, valid bo
 	if len(data) < 2 {
 		return nil, true, false
 	}
-	var headerBytes int
-	switch data[1] {
-	case 2:
-		headerBytes = 8
-	case 4:
-		headerBytes = 12
-	case 7:
-		headerBytes = 18
-	default:
+	// Source of truth: WA VoIP wasm 42d4208f wa_serialize_warp_message_s (func 11008): the low 7 bits of
+	// byte 1 count the attributes in 2-byte words, after a 4-byte fixed part.
+	words := int(data[1] & 0x7f)
+	if words == 0 {
 		return nil, true, false
 	}
+	headerBytes := 4 + 2*words
 	if len(data) < headerBytes+12 || data[headerBytes]>>6 != 2 {
 		return nil, true, false
 	}
 	return data[headerBytes:], true, true
+}
+
+// warpAttrROC is the WARP attribute flag for a 4-byte SRTP rollover counter.
+const warpAttrROC byte = 0x40
+
+// WrapWithROC puts a WARP header in front of an RTP packet that tells whoever
+// has just joined the call the rollover counter it is encrypted with, which a
+// receiver can't tell from the packet. elapsedMs is any running clock.
+//
+// NOT VALIDATED: live-relay only.
+func WrapWithROC(packet []byte, roc uint32, elapsedMs uint16) []byte {
+	// Source of truth: WA VoIP wasm 42d4208f wa_serialize_warp_message_s (func 11008, attribute bit 6 "Rollover Counter"; an odd attribute length is padded to 2 bytes)
+	out := make([]byte, 0, 10+len(packet))
+	out = append(out, groupForwardingMarker, 3)
+	out = binary.BigEndian.AppendUint16(out, elapsedMs)
+	out = append(out, warpAttrROC)
+	out = binary.BigEndian.AppendUint32(out, roc)
+	out = append(out, 0)
+	return append(out, packet...)
 }

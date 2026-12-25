@@ -65,6 +65,9 @@ type Call struct {
 	// pliFreezeMs is vid_rc.pli_freeze_timeout: a keyframe is asked for when
 	// the peer's video has not shown a picture for this long; 0 = default.
 	pliFreezeMs atomic.Int32
+	// tellROCUntil is when (Unix ms) our audio stops carrying its rollover
+	// counter for whoever joined last.
+	tellROCUntil atomic.Int64
 	// audioNackOff and videoNackOff are options.enable_hbh_nack_audio and
 	// enable_hbh_nack_video turned off by the server.
 	audioNackOff atomic.Bool

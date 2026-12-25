@@ -408,3 +408,43 @@ func TestMediaPipelineTracksSenderStats(t *testing.T) {
 		t.Errorf("stats = %+v, want packets=1 octets=4 timestamp=90000", stats)
 	}
 }
+
+// Someone who joins a call that has run for over an hour has to find the
+// sender's rollover counter, and one whose sender starts over has to follow.
+func TestUnprotectAudioFindsTheRolloverCounter(t *testing.T) {
+	callKey := bytes.Repeat([]byte{7}, 32)
+	const a, b = "111111111111111:0@lid", "222222222222222:0@lid"
+	newPipe := func(self, peer string) *MediaPipeline {
+		pipe, err := NewMediaPipeline(callKey, self, peer, 0x55667788, FrameSamples)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pipe
+	}
+	sender, receiver := newPipe(a, b), newPipe(b, a)
+	payload := []byte{0x58, 1, 2, 3}
+	var packet []byte
+	for range 3*65536 + 40000 {
+		var err error
+		if packet, err = sender.ProtectAudio(payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sender.SendRoc() != 3 {
+		t.Fatalf("send ROC = %d, want 3", sender.SendRoc())
+	}
+	for i := range 3 {
+		if _, got, ok := receiver.UnprotectAudio(packet); !ok || !bytes.Equal(got, payload) {
+			t.Fatalf("packet %d after joining did not open", i)
+		}
+		packet, _ = sender.ProtectAudio(payload)
+	}
+	packet, _ = newPipe(a, b).ProtectAudio(payload)
+	if _, _, ok := receiver.UnprotectAudio(packet); !ok {
+		t.Fatal("a sender that started over did not open")
+	}
+	packet[len(packet)-1] ^= 1
+	if _, _, ok := receiver.UnprotectAudio(packet); ok {
+		t.Fatal("a packet with a wrong tag opened")
+	}
+}

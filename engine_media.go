@@ -1263,7 +1263,14 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 				"frame": txCount, "frame_samples": len(frame), "pcm_rms": rmsFloat32(frame),
 				"payload_len": len(payload), "packet_len": len(packet),
 			})
-			if _, err := ch.Send(packet); err != nil {
+			wire := packet
+			if call != nil && groupMode.Load() && time.Now().UnixMilli() < call.tellROCUntil.Load() {
+				// Source of truth: WA VoIP wasm 42d4208f set_send_attr_options (func 11000): for 4000 ms after a participant's streams are set up the packets carry the ROC. A zero one says nothing new and is left out (p->disable_zero_warp_roc).
+				if roc := txPipe.SendRoc(); roc != 0 {
+					wire = relay.WrapWithROC(packet, roc, uint16(time.Now().UnixMilli()))
+				}
+			}
+			if _, err := ch.Send(wire); err != nil {
 				// Every relay is down; frames resume once one is redialed.
 				continue
 			}

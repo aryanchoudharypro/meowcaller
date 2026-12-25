@@ -261,6 +261,9 @@ func (t *RocTracker) Advance(seq uint16, log ...zerolog.Logger) uint32 {
 	return t.roc
 }
 
+// Current is the ROC of the last sequence number.
+func (t *RocTracker) Current() uint32 { return t.roc }
+
 // RecvRocTracker is the recv-side ROC estimator (RFC 3711 guess-index): it tolerates
 // reorder/loss by guessing each packet's ROC from the highest seq seen.
 type RecvRocTracker struct {
@@ -287,6 +290,29 @@ func (t *RecvRocTracker) EstimateRoc(seq uint16, log ...zerolog.Logger) uint32 {
 	}
 	lg.Trace().Uint16("seq", seq).Uint32("estimated_roc", t.roc).Msg("recv roc estimated")
 	return t.roc
+}
+
+// maxJoinedRoc is how many rollovers a sender may have behind it when we first
+// hear it. One comes about every 65 minutes of 60 ms audio.
+const maxJoinedRoc = 24
+
+// FindRoc looks for the ROC of a packet that the estimate did not open, by
+// asking opens for each one it could have: any for a sender we have not heard
+// yet (it may have been in the call for hours before we joined), or 0 for one
+// that started its numbers over. On success the tracker starts from it.
+func (t *RecvRocTracker) FindRoc(seq uint16, opens func(roc uint32) bool) (uint32, bool) {
+	last := uint32(maxJoinedRoc)
+	if t.initialized {
+		last = 0
+	}
+	estimated := t.EstimateRoc(seq)
+	for roc := uint32(0); roc <= last; roc++ {
+		if roc != estimated && opens(roc) {
+			*t = RecvRocTracker{roc: roc, sL: seq, initialized: true}
+			return roc, true
+		}
+	}
+	return 0, false
 }
 
 // CommitRoc folds an authenticated packet's estimated ROC and sequence into state.
