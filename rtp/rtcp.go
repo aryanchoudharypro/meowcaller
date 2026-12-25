@@ -444,13 +444,46 @@ func RtcpRequestsKeyframe(data []byte, localVideoSsrc uint32) bool {
 // reception report blocks of a compound RTCP packet (Sender or Receiver
 // Reports). ok=false when no block names mediaSsrc.
 func ParseReceptionFractionLost(data []byte, mediaSsrc uint32) (fraction uint8, ok bool) {
+	block := receptionBlock(data, mediaSsrc)
+	if block == nil {
+		return 0, false
+	}
+	return block[4], true
+}
+
+// ParseReceptionRoundTrip returns the round trip to the reporting peer, from
+// the reception block about mediaSsrc: the time since our Sender Report it
+// names (LSR) less how long the peer held it (DLSR). nowMs is the wall clock
+// our Sender Reports are stamped with. ok=false when no block names mediaSsrc,
+// or the peer had no Sender Report of ours yet.
+func ParseReceptionRoundTrip(data []byte, mediaSsrc uint32, nowMs uint64) (roundTripMs uint32, ok bool) {
+	// Source of truth: RFC 3550 section 6.4.1
+	block := receptionBlock(data, mediaSsrc)
+	if block == nil {
+		return 0, false
+	}
+	lsr, dlsr := binary.BigEndian.Uint32(block[16:20]), binary.BigEndian.Uint32(block[20:24])
+	if lsr == 0 {
+		return 0, false
+	}
+	now := uint32((nowMs/1000+ntpUnixOffsetSecs)<<16) | uint32((nowMs%1000)<<16/1000)
+	elapsed := now - lsr - dlsr
+	if int32(elapsed) < 0 {
+		// Rounding on a very short path, or a clock that was set back.
+		return 0, false
+	}
+	return uint32(uint64(elapsed) * 1000 >> 16), true
+}
+
+// receptionBlock finds the 24-byte reception report block about mediaSsrc.
+func receptionBlock(data []byte, mediaSsrc uint32) []byte {
 	for offset := 0; offset+4 <= len(data); {
 		if (data[offset]>>6)&0x03 != 2 {
-			return 0, false
+			return nil
 		}
 		packetLen := (int(binary.BigEndian.Uint16(data[offset+2:offset+4])) + 1) * 4
 		if packetLen < 8 || offset+packetLen > len(data) {
-			return 0, false
+			return nil
 		}
 		packet := data[offset : offset+packetLen]
 		blocks := int(packet[0] & 0x1f)
@@ -465,13 +498,13 @@ func ParseReceptionFractionLost(data []byte, mediaSsrc uint32) (fraction uint8, 
 			for i := 0; i < blocks && start+24*(i+1) <= len(packet); i++ {
 				block := packet[start+24*i : start+24*(i+1)]
 				if binary.BigEndian.Uint32(block[0:4]) == mediaSsrc {
-					return block[4], true
+					return block
 				}
 			}
 		}
 		offset += packetLen
 	}
-	return 0, false
+	return nil
 }
 
 // BuildGenericNACK builds an RFC 4585 generic NACK (PT 205, FMT 1) asking

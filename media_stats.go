@@ -59,6 +59,13 @@ type MediaStats struct {
 	// PeerVideoReports counts the reports PeerReportedVideoLossPercent came
 	// from, so a sender can tell another clean report from no report at all.
 	PeerVideoReports uint32
+	// PeerRoundTripMs is the round trip to the peer by its latest report about
+	// our media, and PeerRoundTripSmoothedMs the same smoothed. 0 while unknown.
+	PeerRoundTripMs         uint32
+	PeerRoundTripSmoothedMs uint32
+	// PeerReportsStalled means the peer's reports used to come and stopped, the
+	// sign of a congested connection.
+	PeerReportsStalled bool
 	// RelayEstimatedBitrateBps is the latest bandwidth the relay's REMB says
 	// our uplink carries, 0 until the relay has sent one.
 	RelayEstimatedBitrateBps uint64
@@ -130,6 +137,10 @@ type mediaStatsCounters struct {
 	videoPacketsSkipped, videoPacketsLate, videoParityMismatched               atomic.Uint32
 	videoRecoveredRejected, dtxSkipped, audioResent                            atomic.Uint32
 	audioNacked, videoNacked, audioLateRecovered                               atomic.Uint32
+	peerRoundTripMs, peerRoundTripSmoothedMs                                   atomic.Uint32
+	// When the peer's latest report came (Unix ms) and the usual time between
+	// two, for snapshot to tell that they stopped.
+	peerReportAtMs, peerReportGapMs atomic.Int64
 }
 
 // foldVideoFec adds what inbound video FEC did since the last call.
@@ -158,6 +169,44 @@ func (s *mediaStatsCounters) observePeerVideoLoss(fraction uint8) {
 	s.peerVideoReports.Add(1)
 }
 
+// peerReportsStalledMin is how long the peer's reports have to be missing
+// before they count as stopped.
+const peerReportsStalledMin = 2500 * time.Millisecond
+
+// observePeerReport notes that a report about our media came, and the round
+// trip it measured (0 when it had none).
+func (s *mediaStatsCounters) observePeerReport(now time.Time, roundTripMs uint32) {
+	// Source of truth: WA Web VoIP wasm 42d4208f, voip_settings rc_dyn cond_rtt_ema_alpha (0.5)
+	at := now.UnixMilli()
+	if last := s.peerReportAtMs.Swap(at); last != 0 && at > last {
+		gap := at - last
+		if old := s.peerReportGapMs.Load(); old != 0 {
+			gap = (old*7 + gap) / 8
+		}
+		s.peerReportGapMs.Store(gap)
+	}
+	if roundTripMs == 0 {
+		return
+	}
+	s.peerRoundTripMs.Store(roundTripMs)
+	if old := s.peerRoundTripSmoothedMs.Load(); old != 0 {
+		roundTripMs = (old + roundTripMs + 1) / 2
+	}
+	s.peerRoundTripSmoothedMs.Store(roundTripMs)
+}
+
+// peerReportsStalled reports whether the peer's reports stopped.
+func (s *mediaStatsCounters) peerReportsStalled(now time.Time) bool {
+	// Source of truth: WA Web VoIP wasm 42d4208f, voip_settings rc_dyn cond_congestion_no_rtcp_thr (2500)
+	last, gap := s.peerReportAtMs.Load(), s.peerReportGapMs.Load()
+	if last == 0 || gap == 0 {
+		return false
+	}
+	// ASSUMPTION: a peer that reports less often than WA's threshold expects
+	// is not congested, so its own rhythm raises the threshold.
+	return now.UnixMilli()-last > max(peerReportsStalledMin.Milliseconds(), 3*gap)
+}
+
 func (s *mediaStatsCounters) snapshot() MediaStats {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/3987f7c809a0b1ca3296a0e9a4fbb7ce96ea3181/wacore/src/voip_control/media_stats.rs#L36-L55
 	return MediaStats{
@@ -178,6 +227,9 @@ func (s *mediaStatsCounters) snapshot() MediaStats {
 		PeerReportedLossPercent:      s.peerLossPercent.Load(),
 		PeerReportedVideoLossPercent: s.peerVideoLossPercent.Load(),
 		PeerVideoReports:             s.peerVideoReports.Load(),
+		PeerRoundTripMs:              s.peerRoundTripMs.Load(),
+		PeerRoundTripSmoothedMs:      s.peerRoundTripSmoothedMs.Load(),
+		PeerReportsStalled:           s.peerReportsStalled(time.Now()),
 		RelayEstimatedBitrateBps:     s.relayBitrateBps.Load(),
 		PeerDownlinkBitrateBps:       s.peerDownlinkBps.Load(),
 		RelayRTCPReceived:            s.relayRTCPReceived.Load(),

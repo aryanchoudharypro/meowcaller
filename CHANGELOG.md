@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine, rtp — round trip and missing reports — `implemented`
+
+- `MediaStats.PeerRoundTripMs` and `PeerRoundTripSmoothedMs` give the round trip to the peer from its reports (LSR and DLSR), and `PeerReportsStalled` tells that reports which used to come stopped. An app needs them for WA's audio rules on a slow video call (`voip_settings` `rc_dyn`).
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine — ringing, answering and video state as WA Web does them — `implemented`
 
 - An offer repeated for a call we already have, or for one that ended, was declined or was terminated before, no longer rings. The last 30 ended calls are remembered with their group transaction, so a newer group invite to the same call still rings (`message_buffer.cc`, wasm `42d4208f` func 12709).

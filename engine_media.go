@@ -2039,11 +2039,21 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 				if feedback.RembBps > 0 {
 					call.stats.relayBitrateBps.Store(feedback.RembBps)
 				}
+				reported, now := false, time.Now()
 				if fraction, ok := rtp.ParseReceptionFractionLost(plain, ssrc); ok {
 					call.stats.observePeerLoss(fraction)
+					reported = true
 				}
 				if fraction, ok := rtp.ParseReceptionFractionLost(plain, videoSelfSsrc); ok {
 					call.stats.observePeerVideoLoss(fraction)
+					reported = true
+				}
+				if reported {
+					roundTrip, ok := rtp.ParseReceptionRoundTrip(plain, ssrc, uint64(now.UnixMilli()))
+					if !ok {
+						roundTrip, _ = rtp.ParseReceptionRoundTrip(plain, videoSelfSsrc, uint64(now.UnixMilli()))
+					}
+					call.stats.observePeerReport(now, roundTrip)
 				}
 			}
 			if reportSsrc, ntpSeconds, ntpFraction, ok := rtp.ParseSenderReportTiming(plain); ok {

@@ -86,3 +86,37 @@ func TestPeerVideoReportsCountsCleanReports(t *testing.T) {
 		t.Fatalf("got %d reports at %d%% loss, want 3 at 0%%", stats.PeerVideoReports, stats.PeerReportedVideoLossPercent)
 	}
 }
+
+func TestPeerReportsStallAndRoundTrip(t *testing.T) {
+	var counters mediaStatsCounters
+	start := time.UnixMilli(1_766_000_000_000)
+	if counters.peerReportsStalled(start) {
+		t.Fatal("stalled before any report")
+	}
+	for i := range 5 {
+		counters.observePeerReport(start.Add(time.Duration(i)*500*time.Millisecond), 400)
+	}
+	last := start.Add(2 * time.Second)
+	if counters.peerReportsStalled(last.Add(2 * time.Second)) {
+		t.Fatal("stalled after two seconds")
+	}
+	if !counters.peerReportsStalled(last.Add(3 * time.Second)) {
+		t.Fatal("not stalled after three seconds without a report")
+	}
+	counters.observePeerReport(last.Add(3*time.Second), 200)
+	if counters.peerReportsStalled(last.Add(4 * time.Second)) {
+		t.Fatal("still stalled after a new report")
+	}
+	if stats := counters.snapshot(); stats.PeerRoundTripMs != 200 || stats.PeerRoundTripSmoothedMs != 300 {
+		t.Fatalf("round trip %d, smoothed %d", stats.PeerRoundTripMs, stats.PeerRoundTripSmoothedMs)
+	}
+
+	// A peer that reports every five seconds is not stalled in between.
+	var slow mediaStatsCounters
+	for i := range 3 {
+		slow.observePeerReport(start.Add(time.Duration(i)*5*time.Second), 0)
+	}
+	if slow.peerReportsStalled(start.Add(16 * time.Second)) {
+		t.Fatal("a slow reporter counted as stalled")
+	}
+}
