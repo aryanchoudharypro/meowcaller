@@ -258,3 +258,33 @@ func TestParticipantAudioMixClockCatchesUpMissedTicks(t *testing.T) {
 		t.Fatalf("tick after a stall due = %d, want 1", got)
 	}
 }
+
+type participantPacketSink struct {
+	SinkFunc
+	ssrcs []uint32
+}
+
+func (s *participantPacketSink) WriteOpusPacket(uint32, uint16, uint32, []byte) error { return nil }
+
+func (s *participantPacketSink) WriteParticipantOpusPacket(ssrc uint32, _ uint16, _ uint32, _ []byte) error {
+	s.ssrcs = append(s.ssrcs, ssrc)
+	return nil
+}
+
+func TestParticipantPacketsGoToASinkThatMixes(t *testing.T) {
+	mixer := newParticipantAudioMixer()
+	sink := &participantPacketSink{SinkFunc: func([]float32) {}}
+	opus := decodedParticipantAudio{ParticipantID: "a", SSRC: 7, PCM: make([]float32, FrameSamples), Packet: []byte{1}}
+	mlow := decodedParticipantAudio{ParticipantID: "b", SSRC: 8, PCM: make([]float32, FrameSamples)}
+	for _, audio := range []decodedParticipantAudio{opus, mlow} {
+		if err := playParticipantAudio(sink, mixer, audio); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sink.ssrcs) != 1 || sink.ssrcs[0] != 7 || len(mixer.streams) != 1 || mixer.streams["b"] == nil {
+		t.Fatalf("sink got %v, mixer has %d streams", sink.ssrcs, len(mixer.streams))
+	}
+	if err := playParticipantAudio(SinkFunc(func([]float32) {}), mixer, opus); err != nil || mixer.streams["a"] == nil {
+		t.Fatal("a plain sink's audio wasn't mixed")
+	}
+}

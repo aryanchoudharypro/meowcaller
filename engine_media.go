@@ -1334,6 +1334,16 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		_, ok := sink.(OpusPacketSink)
 		return ok
 	}
+	// The same for a group call, where a packet that comes out of order can
+	// still play; nothing is asked for again there.
+	participantOpusPassthrough := func() bool {
+		if !groupMixing.Load() || call == nil {
+			return false
+		}
+		_, sink := callPlayerSink(call)
+		_, ok := sink.(ParticipantOpusPacketSink)
+		return ok
+	}
 	var rosterGeneration uint64
 	hasRosterGeneration := false
 	var videoWirePacket, videoWireFrame, screenFrameIn uint64
@@ -1715,7 +1725,10 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			mixedMode = groupMixing.Load()
 		}
 		if mixedMode {
-			audioMixer.Add(audio.ParticipantID, audio.PCM)
+			_, sink := callPlayerSink(call)
+			if err := playParticipantAudio(sink, audioMixer, audio); err != nil {
+				log.Warn().Err(err).Msg("failed to hand a participant's Opus packet to the sink")
+			}
 		} else {
 			_, sink := callPlayerSink(call)
 			if opusSink, ok := sink.(OpusPacketSink); ok && audio.Packet != nil {
@@ -2309,12 +2322,16 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		if lateAudio.late(vh.Ssrc, vh.SequenceNumber) {
 			// A packet we were missing, reordered or sent again on our NACK,
 			// still plays when the app's jitter buffer takes Opus packets.
-			if audioNacks.wasMissing(vh.Ssrc, vh.SequenceNumber) && opusPassthrough() {
+			if audioNacks.wasMissing(vh.Ssrc, vh.SequenceNumber) && (opusPassthrough() || participantOpusPassthrough()) {
 				if audio, ok := audioReceivers.LateOpusPacket(pkt); ok {
 					audioNacks.received(vh.Ssrc, vh.SequenceNumber, time.Now())
 					audioPlayoutMu.Lock()
 					if _, sink := callPlayerSink(call); sink != nil {
-						if opusSink, ok := sink.(OpusPacketSink); ok && !groupMixing.Load() {
+						if groupMixing.Load() {
+							if err := playParticipantAudio(sink, audioMixer, audio); err != nil {
+								log.Warn().Err(err).Msg("failed to hand a participant's late Opus packet to the sink")
+							}
+						} else if opusSink, ok := sink.(OpusPacketSink); ok {
 							if err := opusSink.WriteOpusPacket(audio.SSRC, audio.Sequence, audio.PacketTimestamp, audio.Packet); err != nil {
 								log.Warn().Err(err).Msg("failed to hand a late WhatsApp Opus packet to the sink")
 							}

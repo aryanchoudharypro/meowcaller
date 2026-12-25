@@ -1124,7 +1124,7 @@ func (c *Call) OnMuteState(fn func(muted bool)) {
 
 // OnInviteRefused registers a callback fired when the server refuses the
 // offer that invited someone into this call (for example they can't be
-// called). The call itself goes on.
+// called), or never answers it (code InviteUnanswered). The call itself goes on.
 func (c *Call) OnInviteRefused(fn func(user types.JID, code string)) {
 	c.mu.Lock()
 	c.onInviteRefused = fn

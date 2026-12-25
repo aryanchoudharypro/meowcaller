@@ -1,7 +1,9 @@
 package meowcaller
 
 import (
+	"context"
 	"errors"
+	"time"
 
 	"github.com/purpshell/meowcaller/signaling"
 	"go.mau.fi/whatsmeow/types"
@@ -119,6 +121,16 @@ func groupInviteOfferRoster(
 	return signalingParticipantsFromUpdate(filtered), nil
 }
 
+// groupInviteTerms is what an invitation has to carry about the call.
+type groupInviteTerms struct {
+	creator      types.JID
+	participants []signaling.GroupCallParticipant
+	video        bool
+	// upgrade means the call is still 1:1, and the invitation promotes it.
+	upgrade  bool
+	groupJID types.JID
+}
+
 // groupInviteContext resolves what an invitation for target has to carry: the
 // connected roster of an established group call, or the two active devices of
 // a 1:1 call that the invitation is about to promote.
@@ -126,10 +138,10 @@ func (e *engine) groupInviteContext(
 	callID string,
 	target, requested types.JID,
 	existingOnly bool,
-) (types.JID, []signaling.GroupCallParticipant, bool, error) {
+) (groupInviteTerms, error) {
 	creator, participants, video, err := e.groupInviteRoster(callID)
 	if err != nil {
-		return types.EmptyJID, nil, false, err
+		return groupInviteTerms{}, err
 	}
 	e.mu.Lock()
 	var snapshot *groupCallUpdate
@@ -140,22 +152,131 @@ func (e *engine) groupInviteContext(
 	e.mu.Unlock()
 	if snapshot == nil {
 		if existingOnly {
-			return types.EmptyJID, nil, false, errors.New("meowcaller: participant is not in the call roster")
+			return groupInviteTerms{}, errors.New("meowcaller: participant is not in the call roster")
 		}
 		for _, participant := range participants {
 			if participant.JID.ToNonAD() == target.ToNonAD() {
-				return types.EmptyJID, nil, false, errors.New("meowcaller: participant is already in the call roster")
+				return groupInviteTerms{}, errors.New("meowcaller: participant is already in the call roster")
 			}
 		}
-		return creator, participants, video, nil
+		return groupInviteTerms{creator: creator, participants: participants, video: video, upgrade: true}, nil
 	}
 	participants, err = groupInviteOfferRoster(*snapshot, target, requested, existingOnly)
 	if err != nil {
-		return types.EmptyJID, nil, false, err
+		return groupInviteTerms{}, err
 	}
 	if snapshot.Media != "" {
 		// The server's roster says what the call is; local flags can lag it.
 		video = snapshot.Media == "video"
 	}
-	return creator, participants, video, nil
+	return groupInviteTerms{creator: creator, participants: participants, video: video, groupJID: snapshot.GroupJID}, nil
+}
+
+// inviteAnswerTimeout is how long the server has to answer an invitation. It
+// answers within half a second; one it can't make sense of it never answers.
+const inviteAnswerTimeout = 10 * time.Second
+
+// InviteUnanswered is the code OnInviteRefused gets when the server never
+// answered the invitation.
+const InviteUnanswered = "unanswered"
+
+// sendInvite sends the offer that invites target into a call that is up, and
+// watches for the server's answer. what says it in the log: "invite" or "ring".
+func (e *engine) sendInvite(ctx context.Context, callID string, target types.JID, terms groupInviteTerms, what string) error {
+	targetDevices, err := e.discoverTargetDevices(ctx, target)
+	if err != nil {
+		return err
+	}
+	var privacyToken []byte
+	if pt, ptErr := e.c.wa.Store.PrivacyTokens.GetPrivacyToken(ctx, target); ptErr == nil && pt != nil {
+		privacyToken = pt.Token
+	}
+	node, err := signaling.BuildGroupInviteOffer(signaling.GroupInviteOfferParams{
+		CallID: callID, To: target, CallCreator: terms.creator,
+		TargetDevices: targetDevices, Participants: terms.participants, Video: terms.video,
+		Upgrade: terms.upgrade, GroupJID: terms.groupJID, PrivacyToken: privacyToken,
+	})
+	if err != nil {
+		return err
+	}
+	id := e.nextCallNodeID()
+	node.Attrs["id"] = id
+	e.watchInvite(callID, id, target)
+	if err = e.transmitCallNode(ctx, node); err != nil {
+		e.settleInvite(id)
+		return err
+	}
+	e.c.log.Info().
+		Str("call_id", callID).
+		Str("kind", what).
+		Stringer("target", target).
+		Int("target_devices", len(targetDevices)).
+		Int("roster_size", len(terms.participants)).
+		Bool("upgrade", terms.upgrade).
+		Msg("group invite offer sent")
+	return nil
+}
+
+// pendingInvite is an invitation the server hasn't answered yet.
+type pendingInvite struct {
+	callID string
+	target types.JID
+	timer  *time.Timer
+}
+
+// watchInvite reports the invitation with this stanza id as refused if the
+// server doesn't answer it.
+func (e *engine) watchInvite(callID, id string, target types.JID) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.invites == nil {
+		e.invites = make(map[string]pendingInvite)
+	}
+	e.invites[id] = pendingInvite{
+		callID: callID, target: target,
+		timer: time.AfterFunc(inviteAnswerTimeout, func() { e.inviteUnanswered(id) }),
+	}
+}
+
+// settleInvite forgets the invitation with this stanza id, now answered, and
+// returns it.
+func (e *engine) settleInvite(id string) (pendingInvite, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	invite, ok := e.invites[id]
+	if ok {
+		invite.timer.Stop()
+		delete(e.invites, id)
+	}
+	return invite, ok
+}
+
+func (e *engine) inviteUnanswered(id string) {
+	invite, ok := e.settleInvite(id)
+	if !ok {
+		return
+	}
+	m := e.lookup(invite.callID)
+	if m == nil || m.call == nil || m.call.State() != CallPhaseActive {
+		return
+	}
+	e.mu.Lock()
+	onRoster := false
+	if m.groupUpdate != nil {
+		for _, participant := range m.groupUpdate.Participants {
+			if groupInviteTargetMatches(participant, invite.target, invite.target) && !hasLeftGroupCall(participant.State) {
+				onRoster = true
+			}
+		}
+	}
+	e.mu.Unlock()
+	if onRoster {
+		// Only the answer got lost: the server has them in the call.
+		return
+	}
+	e.c.log.Warn().Str("call_id", invite.callID).Stringer("invitee", invite.target).
+		Msg("server never answered the invite; call goes on")
+	if fn := m.call.onInviteRefusedFn(); fn != nil {
+		fn(invite.target.ToNonAD(), InviteUnanswered)
+	}
 }

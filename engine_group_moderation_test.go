@@ -224,3 +224,34 @@ func TestGroupCallVideoUsesTheGroupSignaling(t *testing.T) {
 		t.Fatalf("sent %v, want two plain upgrade requests and nothing for video off", sent)
 	}
 }
+
+func TestRefusedMuteStateGoesToTheNewParticipantOnceMore(t *testing.T) {
+	eng, _, _ := activeGroupCall(t)
+	var ids []string
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		if node.GetChildren()[0].Tag == "mute_v2" {
+			ids = append(ids, node.Attrs["id"].(string))
+		}
+		return nil
+	}
+	eng.calls["GCALL"].selfLID = "111@lid"
+	eng.calls["GCALL"].groupUpdate.Participants = []groupCallParticipant{
+		{JID: types.NewJID("111", types.HiddenUserServer), State: "connected"},
+		{JID: peerJID(), State: "connected"},
+	}
+	eng.announceMuteToNewPeers("GCALL")
+	if len(ids) != 1 {
+		t.Fatalf("sent %v", ids)
+	}
+	announce, ok := eng.muteAnnounces[ids[0]]
+	if !ok {
+		t.Fatal("the mute state isn't waiting for its answer")
+	}
+	eng.resendMuteAnnounce(announce)
+	if len(ids) != 2 {
+		t.Fatalf("sent %d mute states after a refusal, want 2", len(ids))
+	}
+	if _, again := eng.muteAnnounces[ids[1]]; again {
+		t.Fatal("a second refusal would be answered too")
+	}
+}

@@ -75,6 +75,12 @@ type engine struct {
 	// allowed (16000 unless it turned super-wideband on). An outgoing offer
 	// goes out before its own call's settings arrive, so it advertises this.
 	lastMaxAudioRate int
+	// invites holds the invitations into running calls the server hasn't
+	// answered yet, by stanza id.
+	invites map[string]pendingInvite
+	// muteAnnounces holds the mute states sent to people who just joined that
+	// the server hasn't answered yet, by stanza id.
+	muteAnnounces map[string]muteAnnounce
 }
 
 // engineCall is the engine's per-call state: the public Call handle plus the inputs
@@ -1955,10 +1961,19 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 	if lobbyAnswered && ack.AttrGetter().OptionalString("error") != "" {
 		return
 	}
+	if ackKind == "mute_v2" {
+		e.onMuteAnnounceAck(ack.AttrGetter().OptionalString("id"), ack.AttrGetter().OptionalString("error"))
+	}
+	var invite pendingInvite
+	if ackKind == "offer" {
+		invite, _ = e.settleInvite(ack.AttrGetter().OptionalString("id"))
+	}
 	if errCode := ack.AttrGetter().String("error"); errCode != "" {
-		callID := ""
+		callID := invite.callID
 		if en := findChild(ack, "error"); en != nil {
-			callID = en.AttrGetter().String("call-id")
+			if id := en.AttrGetter().OptionalString("call-id"); id != "" {
+				callID = id
+			}
 		}
 		ackType := ack.AttrGetter().OptionalString("type")
 		if ackType == "offer" && e.onInviteOfferRefused(callID, ack, errCode) {

@@ -77,10 +77,21 @@ type AudioSink interface {
 // for, or rebuild a lost one from the next packet's in-band FEC. A 1:1 call
 // whose peer sends standard Opus hands each packet here, with its RTP
 // timestamp and sequence number, instead of decoded PCM to WriteFrame; MLow,
-// and a group call's mix, still arrive through WriteFrame.
+// and a group call's mix (but see ParticipantOpusPacketSink), still arrive
+// through WriteFrame.
 type OpusPacketSink interface {
 	AudioSink
 	WriteOpusPacket(ssrc uint32, sequence uint16, timestamp uint32, packet []byte) error
+}
+
+// ParticipantOpusPacketSink is an OpusPacketSink that also mixes a group call
+// itself: each participant's standard Opus packets go here undecoded, told
+// apart by ssrc, for a jitter buffer per participant, as WhatsApp's engine has.
+// Participants sending MLow still arrive mixed through WriteFrame, and both are
+// played together. A sink without it gets everyone mixed through WriteFrame.
+type ParticipantOpusPacketSink interface {
+	OpusPacketSink
+	WriteParticipantOpusPacket(ssrc uint32, sequence uint16, timestamp uint32, packet []byte) error
 }
 
 // SinkFunc adapts a plain function to an AudioSink (Close is a no-op).

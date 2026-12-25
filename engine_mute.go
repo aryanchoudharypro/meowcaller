@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/purpshell/meowcaller/signaling"
 	"go.mau.fi/whatsmeow/types"
@@ -208,8 +209,18 @@ func (e *engine) announceMuteToNewPeers(callID string) {
 	state := muteStateAttr(call.IsMuted())
 	for _, peer := range fresh {
 		node := signaling.BuildMuteV2(callID, peer, creator, state)
-		node.Attrs["id"] = e.nextCallNodeID()
+		id := e.nextCallNodeID()
+		node.Attrs["id"] = id
+		e.mu.Lock()
+		if e.muteAnnounces == nil {
+			e.muteAnnounces = make(map[string]muteAnnounce)
+		}
+		e.muteAnnounces[id] = muteAnnounce{callID: callID, peer: peer}
+		e.mu.Unlock()
 		if err := e.transmitCallNode(context.Background(), node); err != nil {
+			e.mu.Lock()
+			delete(e.muteAnnounces, id)
+			e.mu.Unlock()
 			e.c.log.Warn().Err(err).Str("call_id", callID).Str("to", peer.String()).Msg("send mute state to new participant failed")
 			e.mu.Lock()
 			if m := e.calls[callID]; m != nil {
@@ -242,4 +253,51 @@ func (e *engine) muteBroadcast(callID string) bool {
 	defer e.mu.Unlock()
 	m := e.calls[callID]
 	return m != nil && !m.group && m.direction == CallDirectionOutgoing && !m.sentCallerTransport && len(m.offeredDevices) > 1
+}
+
+// muteAnnounce is a mute state sent to someone who just joined.
+type muteAnnounce struct {
+	callID string
+	peer   types.JID
+}
+
+// muteAnnounceRetryDelay is how long to wait before a refused mute state goes
+// to the new participant again.
+const muteAnnounceRetryDelay = time.Second
+
+// onMuteAnnounceAck sends our mute state to a new participant once more when
+// the server refused it. Seen live 2026-12-25: a 403 to one sent within 2 ms of
+// the roster that said they had connected, while later ones went through.
+func (e *engine) onMuteAnnounceAck(id, errCode string) {
+	// ASSUMPTION: the refusal is about timing. If the retry is refused too, it
+	// is about the person, and nothing more is sent.
+	e.mu.Lock()
+	announce, ok := e.muteAnnounces[id]
+	delete(e.muteAnnounces, id)
+	e.mu.Unlock()
+	if !ok || errCode == "" {
+		return
+	}
+	time.AfterFunc(muteAnnounceRetryDelay, func() { e.resendMuteAnnounce(announce) })
+}
+
+func (e *engine) resendMuteAnnounce(announce muteAnnounce) {
+	stillThere := false
+	for _, p := range e.connectedGroupPeers(announce.callID) {
+		stillThere = stillThere || p == announce.peer
+	}
+	m := e.lookup(announce.callID)
+	if !stillThere || m == nil || m.call == nil {
+		return
+	}
+	e.mu.Lock()
+	creator := m.creator
+	e.mu.Unlock()
+	node := signaling.BuildMuteV2(announce.callID, announce.peer, creator, muteStateAttr(m.call.IsMuted()))
+	node.Attrs["id"] = e.nextCallNodeID()
+	if err := e.transmitCallNode(context.Background(), node); err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", announce.callID).Str("to", announce.peer.String()).Msg("send mute state to new participant again failed")
+		return
+	}
+	e.c.log.Info().Str("call_id", announce.callID).Str("to", announce.peer.String()).Msg("told new participant our mute state again after a refusal")
 }

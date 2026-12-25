@@ -103,6 +103,19 @@ func (m *participantAudioMixer) Add(participantID string, pcm []float32) bool {
 	return true
 }
 
+// playParticipantAudio takes one participant's packet of a group call into its
+// playout: the packet itself to a sink that mixes the participants, the decoded
+// audio to the mixer otherwise. The mixer's fixed 120 ms cushion goes silent on
+// anything later than that, so it is only for sinks and codecs with nothing better.
+func playParticipantAudio(sink AudioSink, mixer *participantAudioMixer, audio decodedParticipantAudio) error {
+	// Source of truth: WA Web VoIP wasm 42d4208f create_and_connect_audio_stream_for_participant (func 10451, media_api_audio_stream.cc): every participant has an audio stream, with its jitter buffer, of its own.
+	if mixing, ok := sink.(ParticipantOpusPacketSink); ok && audio.Packet != nil {
+		return mixing.WriteParticipantOpusPacket(audio.SSRC, audio.Sequence, audio.PacketTimestamp, audio.Packet)
+	}
+	mixer.Add(audio.ParticipantID, audio.PCM)
+	return nil
+}
+
 func (m *participantAudioMixer) Retain(participantIDs []string) {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/fabad4acce2147da4e40c1e8c6a1643053ae8c59/datasheets/group-audio-mixer.md#L35-L37
 	// NOT VALIDATED: validated once a departed participant stops contributing to live playout.

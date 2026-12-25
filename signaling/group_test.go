@@ -380,3 +380,40 @@ func TestInviteOfferLeavesOutTheDestinationForAPhoneOnly(t *testing.T) {
 		}
 	}
 }
+
+// The server never answers an invite with user states into a call that is a
+// group already, so states go out only when the invite turns a 1:1 call into one.
+func TestInviteCarriesUserStatesOnlyForAnUpgrade(t *testing.T) {
+	invitee := types.NewJID("400004", types.HiddenUserServer)
+	group := types.NewJID("1234567890-1111111111", types.GroupServer)
+	var roster []GroupCallParticipant
+	for _, user := range []string{"100001", "200002", "300003"} {
+		jid := types.NewJID(user, types.HiddenUserServer)
+		roster = append(roster, GroupCallParticipant{JID: jid, State: "connected", Devices: []GroupCallDevice{{JID: jid}}})
+	}
+	for _, upgrade := range []bool{true, false} {
+		invite, err := BuildGroupInviteOffer(GroupInviteOfferParams{
+			CallID: "CID", To: invitee, CallCreator: roster[0].JID, TargetDevices: []types.JID{invitee},
+			Participants: roster, Upgrade: upgrade, GroupJID: group, PrivacyToken: []byte{1, 2},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := childTags(t, invite); !eqTags(got, []string{"privacy", "audio", "net", "group_info"}) {
+			t.Fatalf("children = %v", got)
+		}
+		action := contentNodes(t, invite)[0]
+		if got, _ := action.Attrs["group-jid"].(types.JID); got != group {
+			t.Fatalf("group-jid = %v", action.Attrs["group-jid"])
+		}
+		groupInfo, _ := getChild(t, action, "group_info")
+		for _, user := range contentNodes(t, groupInfo) {
+			if _, has := user.Attrs["state"]; has != upgrade {
+				t.Errorf("upgrade %v: user attrs = %v", upgrade, user.Attrs)
+			}
+		}
+	}
+	if roster[0].State != "connected" {
+		t.Fatal("building the invite changed the caller's roster")
+	}
+}

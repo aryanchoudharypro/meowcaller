@@ -93,31 +93,13 @@ func (e *engine) inviteParticipant(ctx context.Context, callID, target string) e
 		return errors.New("meowcaller: cannot add this client to its own call")
 	}
 	requested, _ := parseCallTarget(target)
-	creator, participants, video, err := e.groupInviteContext(callID, targetLID, requested.ToNonAD(), false)
+	terms, err := e.groupInviteContext(callID, targetLID, requested.ToNonAD(), false)
 	if err != nil {
 		return err
 	}
-	targetDevices, err := e.discoverTargetDevices(ctx, targetLID)
-	if err != nil {
-		return err
-	}
-	node, err := signaling.BuildGroupInviteOffer(signaling.GroupInviteOfferParams{
-		CallID: callID, To: targetLID, CallCreator: creator,
-		TargetDevices: targetDevices, Participants: participants, Video: video,
-	})
-	if err != nil {
-		return err
-	}
-	node.Attrs["id"] = e.nextCallNodeID()
-	if err = e.transmitCallNode(ctx, node); err != nil {
+	if err = e.sendInvite(ctx, callID, targetLID, terms, "invite"); err != nil {
 		return fmt.Errorf("meowcaller: add participant: %w", err)
 	}
-	e.c.log.Info().
-		Str("call_id", callID).
-		Stringer("target", targetLID).
-		Int("target_devices", len(targetDevices)).
-		Int("roster_size", len(participants)).
-		Msg("group invite offer sent")
 	return nil
 }
 
@@ -132,31 +114,13 @@ func (e *engine) ringParticipant(ctx context.Context, callID, target string) err
 	}
 	targetLID = targetLID.ToNonAD()
 	requested, _ := parseCallTarget(target)
-	creator, connected, video, err := e.groupInviteContext(callID, targetLID, requested.ToNonAD(), true)
+	terms, err := e.groupInviteContext(callID, targetLID, requested.ToNonAD(), true)
 	if err != nil {
 		return err
 	}
-	targetDevices, err := e.discoverTargetDevices(ctx, targetLID)
-	if err != nil {
-		return err
-	}
-	node, err := signaling.BuildGroupInviteOffer(signaling.GroupInviteOfferParams{
-		CallID: callID, To: targetLID, CallCreator: creator,
-		TargetDevices: targetDevices, Participants: connected, Video: video,
-	})
-	if err != nil {
-		return err
-	}
-	node.Attrs["id"] = e.nextCallNodeID()
-	if err = e.transmitCallNode(ctx, node); err != nil {
+	if err = e.sendInvite(ctx, callID, targetLID, terms, "ring"); err != nil {
 		return fmt.Errorf("meowcaller: ring participant: %w", err)
 	}
-	e.c.log.Info().
-		Str("call_id", callID).
-		Stringer("target", targetLID).
-		Int("target_devices", len(targetDevices)).
-		Int("roster_size", len(connected)).
-		Msg("group ring offer sent")
 	return nil
 }
 

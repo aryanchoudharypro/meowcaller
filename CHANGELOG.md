@@ -7,6 +7,14 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine, signaling — group calls: adding people, breaking voices — `implemented`
+
+- An invite into a call that is a group already no longer carries each user's `state`; WA's engine writes it only when the invite turns a 1:1 call into a group (`make_and_cache_offer`, `add_user_child`). With it the server answered invites from two connected people and never one from three or more, so nobody rang. The invite also carries `group-jid` for a call bound to a group and the invitee's `<privacy>` token.
+- An invite the server doesn't answer within 10 s goes to `OnInviteRefused` with the code `InviteUnanswered`, and a refusal that doesn't name its call is matched by stanza id.
+- `ParticipantOpusPacketSink`: a sink that mixes a group call itself gets every participant's Opus packets, also ones out of order, for a jitter buffer each. The mixer here has a fixed 120 ms cushion and went silent whenever a packet was later than that.
+- A mute state the server refuses for someone who just joined is sent once more a second later.
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine, rtp — round trip and missing reports — `implemented`
 
 - `MediaStats.PeerRoundTripMs` and `PeerRoundTripSmoothedMs` give the round trip to the peer from its reports (LSR and DLSR), and `PeerReportsStalled` tells that reports which used to come stopped. An app needs them for WA's audio rules on a slow video call (`voip_settings` `rc_dyn`).

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"time"
 
@@ -269,6 +270,15 @@ type GroupInviteOfferParams struct {
 	TargetDevices []types.JID
 	Participants  []GroupCallParticipant
 	Video         bool
+	// Upgrade means the call is still 1:1 and this offer turns it into a
+	// group call. Only then does the roster carry each user's state: the
+	// server takes one with states for an upgrade, and never answers it when
+	// more than two people are connected already.
+	Upgrade bool
+	// GroupJID is the group the call belongs to; empty for an ad-hoc call.
+	GroupJID types.JID
+	// PrivacyToken is the invitee's privacy token, if we have one.
+	PrivacyToken []byte
 }
 
 // BuildGroupInviteOffer builds a singular active-call participant offer.
@@ -280,11 +290,24 @@ func BuildGroupInviteOffer(params GroupInviteOfferParams) (waBinary.Node, error)
 	if len(params.TargetDevices) == 0 || len(params.Participants) == 0 {
 		return waBinary.Node{}, fmt.Errorf("signaling: build group invite offer: target devices and roster are required")
 	}
-	users, err := buildGroupUsers(params.Participants, types.EmptyJID, false)
+	participants := params.Participants
+	if !params.Upgrade {
+		// Source of truth: WA Web VoIP wasm 42d4208f make_and_cache_offer (func 12738) sets the offer's include-state flag from "not a group call yet", which add_user_child (func 4447) follows.
+		participants = slices.Clone(participants)
+		for i := range participants {
+			participants[i].State = ""
+		}
+	}
+	users, err := buildGroupUsers(participants, types.EmptyJID, false)
 	if err != nil {
 		return waBinary.Node{}, err
 	}
-	children := []waBinary.Node{audioOpus("16000")}
+	var children []waBinary.Node
+	if len(params.PrivacyToken) > 0 {
+		// Source of truth: WA Web VoIP wasm 42d4208f serialize_offer (func 4384) writes the single invitee's <privacy> first.
+		children = append(children, waBinary.Node{Tag: "privacy", Content: params.PrivacyToken})
+	}
+	children = append(children, audioOpus("16000"))
 	if params.Video {
 		children = append(children, videoGroupOfferNode())
 	}
@@ -296,7 +319,12 @@ func BuildGroupInviteOffer(params GroupInviteOfferParams) (waBinary.Node, error)
 		children = append(children, destinationTo(params.TargetDevices))
 	}
 	children = append(children, waBinary.Node{Tag: "group_info", Content: users})
-	return callWrap(params.To, nil, offerAction("offer", params.CallID, params.CallCreator, children)), nil
+	offer := offerAction("offer", params.CallID, params.CallCreator, children)
+	if !params.GroupJID.IsEmpty() {
+		// Source of truth: WA Web VoIP wasm 42d4208f serialize_offer (func 4384), group-jid of a call bound to a group.
+		offer.Attrs["group-jid"] = params.GroupJID
+	}
+	return callWrap(params.To, nil, offer), nil
 }
 
 func buildGroupUsers(participants []GroupCallParticipant, creator types.JID, video bool) ([]waBinary.Node, error) {

@@ -1,6 +1,7 @@
 package meowcaller
 
 import (
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"testing"
 
 	"go.mau.fi/whatsmeow/types"
@@ -91,5 +92,49 @@ func TestDropHostedDevicesRemovesCloudAPICompanions(t *testing.T) {
 	kept := dropHostedDevices([]types.JID{regular, hostedDevice, companion, hostedServer, hostedLID})
 	if len(kept) != 2 || kept[0] != regular || kept[1] != companion {
 		t.Fatalf("kept = %v, want only the regular devices", kept)
+	}
+}
+
+func TestUnansweredInviteIsReported(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	call.setPhase(CallPhaseActive)
+	invitee := types.NewJID("400", types.HiddenUserServer)
+	var refused []string
+	call.OnInviteRefused(func(user types.JID, code string) { refused = append(refused, user.User+" "+code) })
+
+	eng.watchInvite(call.ID(), "A", invitee)
+	eng.inviteUnanswered("A")
+	eng.inviteUnanswered("A")
+	if len(refused) != 1 || refused[0] != "400 "+InviteUnanswered {
+		t.Fatalf("refused = %v", refused)
+	}
+
+	eng.watchInvite(call.ID(), "B", invitee)
+	eng.onCallAck(&waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "call", "type": "offer", "id": "B", "from": invitee}})
+	eng.inviteUnanswered("B")
+	if len(refused) != 1 {
+		t.Fatalf("an answered invite was reported: %v", refused)
+	}
+
+	// A refusal that doesn't name the call is still told apart by its id.
+	eng.watchInvite(call.ID(), "C", invitee)
+	eng.onCallAck(&waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "call", "type": "offer", "id": "C", "error": "403", "from": invitee}})
+	if len(refused) != 2 || refused[1] != "400 403" || call.State() != CallPhaseActive {
+		t.Fatalf("refused = %v, phase %d", refused, call.State())
+	}
+}
+
+func TestInviteIntoGroupCallIsNoUpgrade(t *testing.T) {
+	eng, _, _ := activeGroupCall(t)
+	snapshot := inviteSnapshot()
+	snapshot.GroupJID = types.NewJID("120363", types.GroupServer)
+	eng.calls["GCALL"].groupUpdate = &snapshot
+	target := types.NewJID("400", types.HiddenUserServer)
+	terms, err := eng.groupInviteContext("GCALL", target, target, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if terms.upgrade || terms.groupJID != snapshot.GroupJID {
+		t.Fatalf("terms = %+v", terms)
 	}
 }
