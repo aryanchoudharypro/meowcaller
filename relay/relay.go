@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -195,11 +197,12 @@ func ConnectRelayMediaContext(ctx context.Context, relayAddr *net.UDPAddr, opts 
 	}
 
 	// 1. UDP socket, of the relay address's family.
-	udp, err := listenRelayUDP(relayAddr)
+	conn, err := listenRelayUDP(relayAddr)
 	if err != nil {
 		lg.Debug().Err(err).Msg("relay media connect failed")
 		return nil, &CallTransportError{Op: "connect", Err: fmt.Errorf("bind udp: %w", err)}
 	}
+	udp := &steadyUDP{PacketConn: conn, log: lg}
 	cleanup = append(cleanup, udp.Close)
 	stop := context.AfterFunc(ctx, func() { _ = udp.Close() })
 	defer stop()
@@ -215,7 +218,7 @@ func ConnectRelayMediaContext(ctx context.Context, relayAddr *net.UDPAddr, opts 
 	var dtlsConn *dtls.Conn
 	if cfg.dtlsServer {
 		// Source of truth: WA Web WAWebVoipRelayConnectionUtils sets the relay's SDP to a=setup:active when enableEdgerayDtlsActiveMode, so the browser is the DTLS server.
-		stopICE := sendICEBindings(udp, relayAddr, cfg, lg)
+		stopICE := sendICEBindings(conn, relayAddr, cfg, lg)
 		defer stopICE()
 		dtlsConn, err = dtls.ServerWithOptions(udp, relayAddr,
 			dtls.WithCertificates(cert),
@@ -272,6 +275,30 @@ func listenRelayUDP(relayAddr *net.UDPAddr) (*net.UDPConn, error) {
 		return net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified, Port: 0})
 	}
 	return net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+}
+
+// steadyUDP keeps reading past an error that doesn't close the socket. On
+// Windows a relay or router answering one of our packets with "unreachable"
+// fails the next read, and so does the network going away for a moment; the
+// socket works on after both, but the read loop above it would have ended.
+type steadyUDP struct {
+	net.PacketConn
+	log zerolog.Logger
+}
+
+// readRetryPause keeps a socket that fails every read from spinning.
+const readRetryPause = 20 * time.Millisecond
+
+func (c *steadyUDP) ReadFrom(buf []byte) (int, net.Addr, error) {
+	// Source of truth: none; a browser's UDP sockets hide these errors from WA Web.
+	for {
+		n, from, err := c.PacketConn.ReadFrom(buf)
+		if err == nil || errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrDeadlineExceeded) {
+			return n, from, err
+		}
+		c.log.Debug().Err(err).Msg("relay socket read failed; reading on")
+		time.Sleep(readRetryPause)
+	}
 }
 
 // ICE attribute types (RFC 8445) for the binding request an active relay needs.
@@ -372,7 +399,7 @@ func ConnectRelayUDP(relayAddr *net.UDPAddr, opts ...Option) (*RelayMediaChannel
 		return nil, &CallTransportError{Op: "connect", Err: fmt.Errorf("bind udp: %w", err)}
 	}
 	lg.Debug().Str("relay_addr", relayAddr.String()).Str("local_addr", udp.LocalAddr().String()).Msg("relay plain udp channel bound")
-	return &RelayMediaChannel{udp: udp, log: lg, raw: true, relayAddr: relayAddr}, nil
+	return &RelayMediaChannel{udp: &steadyUDP{PacketConn: udp, log: lg}, log: lg, raw: true, relayAddr: relayAddr}, nil
 }
 
 // mediaDataChannelConfig is the relay media DataChannel: pre-negotiated id 0,

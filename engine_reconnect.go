@@ -42,7 +42,8 @@ type connectionWatch struct {
 	mu sync.Mutex
 	// unresponsive is how long the relay may stay silent before the call is
 	// reconnecting (options.relay_unresponsive_timeout); reset is how long
-	// after the last redial it may stay silent before the call ends
+	// after a redial it may stay silent, once relayRedialBackoff is used up,
+	// before it is redialed again, or before a call that never connected ends
 	// (options.relay_unresponsive_reset_timeout). Both default to
 	// relayUnresponsiveAfter.
 	unresponsive time.Duration
@@ -97,19 +98,25 @@ func (w *connectionWatch) redialDone(now time.Time) {
 	w.mu.Lock()
 	w.redialing = false
 	w.lastDone = now
+	pause := w.reset
 	if w.attempts < len(relayRedialBackoff) {
-		w.nextAttempt = now.Add(relayRedialBackoff[w.attempts])
+		pause = relayRedialBackoff[w.attempts]
 	}
+	w.nextAttempt = now.Add(pause)
 	w.mu.Unlock()
 }
 
 // poll evaluates the watch at now. active is whether the call has connected
 // (only then is reconnecting shown); watchPeer is whether the peer's media
-// counts (1:1 calls whose peer isn't muted).
+// counts (1:1 calls whose peer isn't muted or taken by a phone call).
 func (w *connectionWatch) poll(now time.Time, active, watchPeer bool) reconnectStep {
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// Source of truth: WA Web VoIP wasm 42d4208f get_and_check_stream_stats (func 11434, call_stream_timeouts.cc): the last-received time of a participant that isn't expected to send is moved up to now
+	if !watchPeer {
+		w.lastPeer = now
+	}
 	transportLost := now.Sub(w.lastRelay) >= w.unresponsive
 	peerLost := active && watchPeer && w.peerSeen && now.Sub(w.lastPeer) >= peerMediaTimeout
 	var step reconnectStep
@@ -130,12 +137,13 @@ func (w *connectionWatch) poll(now time.Time, active, watchPeer bool) reconnectS
 		step.changed = true
 	}
 	step.reconnecting = w.shown
-	if transportLost && !w.redialing && w.attempts < len(relayRedialBackoff) && !now.Before(w.nextAttempt) {
+	// Source of truth: WA Web VoIP wasm 42d4208f check_for_unresponsive_relay (func 10859, wa_tp_relay_failover.cc): a relay still silent after its rebind gets its contexts reset, the call goes on
+	if transportLost && !w.redialing && (active || w.attempts < len(relayRedialBackoff)) && !now.Before(w.nextAttempt) {
 		w.attempts++
 		w.redialing = true
 		step.redial = true
 	}
-	exhausted := transportLost && w.attempts == len(relayRedialBackoff) && !w.redialing &&
+	exhausted := !active && transportLost && w.attempts >= len(relayRedialBackoff) && !w.redialing &&
 		now.Sub(w.lastDone) >= w.reset
 	if exhausted || now.Sub(w.lostSince) >= reconnectGiveUpAfter {
 		step.giveUp = true
@@ -224,7 +232,7 @@ func (e *engine) superviseConnection(ctx context.Context, callID string, call *C
 				time.Duration(call.relayResetMs.Load())*time.Millisecond)
 		}
 		active := call != nil && call.State() == CallPhaseActive
-		watchPeer := call != nil && !isGroup() && !call.peerMuted.Load()
+		watchPeer := call != nil && !isGroup() && !call.peerMuted.Load() && !call.peerInterrupted.Load()
 		step := watch.poll(now, active, watchPeer)
 		if step.changed && call != nil {
 			e.c.log.Info().Str("call_id", callID).Bool("reconnecting", step.reconnecting).Msg("call reconnecting state changed")

@@ -37,7 +37,7 @@ type Call struct {
 	peerAccepted         bool
 	acceptNotified       bool
 	onMuteState          func(muted bool)
-	onInterrupt          func(interrupted bool)
+	onInterrupt          func(user types.JID, interrupted bool)
 	onBatteryLow         func()
 	onMuteRequest        func(by types.JID)
 	onParticipantMute    func(user types.JID, muted bool)
@@ -119,6 +119,9 @@ type Call struct {
 	// peerMuted is the remote party's last mute_v2 state; a muted peer may
 	// stop sending, so its silence isn't a lost connection.
 	peerMuted atomic.Bool
+	// peerInterrupted is whether the remote party of a 1:1 call is on a phone
+	// call; WhatsApp sends no audio meanwhile.
+	peerInterrupted atomic.Bool
 }
 
 // GroupCallState is a sanitized group-call roster. Transaction zero may contain
@@ -1190,7 +1193,8 @@ func (c *Call) onInviteRefusedFn() func(types.JID, string) {
 // OnPeerInterruption registers a callback fired when the other side's audio is
 // taken over by something else (a phone call) and when it is given back. WhatsApp
 // mutes the call and pauses video meanwhile; the media here simply goes quiet.
-func (c *Call) OnPeerInterruption(fn func(interrupted bool)) {
+// user is whose audio it is, for group calls.
+func (c *Call) OnPeerInterruption(fn func(user types.JID, interrupted bool)) {
 	c.mu.Lock()
 	c.onInterrupt = fn
 	c.mu.Unlock()
@@ -1203,7 +1207,7 @@ func (c *Call) OnPeerBatteryLow(fn func()) {
 	c.mu.Unlock()
 }
 
-func (c *Call) interruptFns() (func(bool), func()) {
+func (c *Call) interruptFns() (func(types.JID, bool), func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.onInterrupt, c.onBatteryLow

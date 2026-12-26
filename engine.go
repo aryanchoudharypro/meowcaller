@@ -2256,7 +2256,7 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 		}
 		if kids[0].Tag == "interruption" && !otherDevice {
 			ig := kids[0].AttrGetter()
-			e.onPeerInterruption(ig.OptionalString("call-id"), ig.OptionalString("state") != "end")
+			e.onPeerInterruption(ig.OptionalString("call-id"), videoStateSender(callNode), ig.OptionalString("state") != "end")
 		}
 		return true
 	case "notify":
@@ -2965,16 +2965,21 @@ func getMediaRelayEndpoint(rd *relayData, inbound bool) *relayEndpoint {
 
 // onPeerInterruption tells the call's listener that the peer's audio was taken
 // (interrupted) or given back, from an <interruption state="begin|end"> stanza.
-func (e *engine) onPeerInterruption(callID string, interrupted bool) {
+func (e *engine) onPeerInterruption(callID string, from types.JID, interrupted bool) {
+	// Source of truth: WA Web VoIP wasm 42d4208f wa_call_peer_call_interrupted (in func 12712, in_call_actions.cc)
 	e.mu.Lock()
 	m := e.calls[callID]
+	group := m != nil && m.group
 	e.mu.Unlock()
 	e.c.log.Info().Str("call_id", callID).Bool("interrupted", interrupted).Msg("peer interruption")
 	if m == nil || m.call == nil {
 		return
 	}
+	if !group {
+		m.call.peerInterrupted.Store(interrupted)
+	}
 	if fn, _ := m.call.interruptFns(); fn != nil {
-		fn(interrupted)
+		fn(from.ToNonAD(), interrupted)
 	}
 }
 

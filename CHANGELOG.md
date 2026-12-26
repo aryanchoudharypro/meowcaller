@@ -7,6 +7,15 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine, relay — keeping a call through drops — `implemented`
+
+- A call that was connected keeps redialing for a minute instead of ending after the first redials, about 16 s without a connection. WA's engine only resets its relays there and gives up on its receive timeout (`check_for_unresponsive_relay`, wasm `42d4208f` func 10859; func 11434).
+- A 1:1 peer who takes a phone call is quiet for as long as that lasts: it no longer starts a reconnect, nor ends the call after a minute. Coming back from it or from mute starts the silence count over.
+- A failed read on a relay socket no longer ends the reading: on Windows one ICMP "unreachable" or a short network loss stopped all incoming media until the next redial.
+- `OnPeerInterruption` says who it is, for group calls (signature change).
+- A group call whose join could not be sent stays joinable, and the mute state of people who left is forgotten.
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine — calls while WhatsApp's connection is down — `implemented`
 
 - Accepting, declining, hanging up or muting while the websocket is reconnecting is sent once it is back (30 s at most), as WA Web does; it got lost before, so the others kept ringing or kept showing the old state (`WAWebVoipSendSignalingXmpp`).

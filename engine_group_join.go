@@ -114,11 +114,28 @@ func (e *engine) joinOngoingCall(ctx context.Context, callID string, video bool)
 	}
 	if err != nil {
 		e.finishCall(callID, "join_failed")
+		e.keepJoinable(joinable)
 		return nil, fmt.Errorf("meowcaller: join ongoing call: %w", err)
 	}
 	e.c.log.Info().Str("call_id", callID).Bool("video", video).Msg("joining ongoing group call")
 	go e.watchJoin(callID, call)
 	return call, nil
+}
+
+// keepJoinable lists a call as joinable again after a join that never got out,
+// so it can be tried once more.
+func (e *engine) keepJoinable(call JoinableCall) {
+	// Source of truth: none; a refused or ended call is dropped by its own path.
+	e.mu.Lock()
+	if e.joinable == nil {
+		e.joinable = map[string]JoinableCall{}
+	}
+	e.joinable[call.CallID] = call
+	notify, list := e.onJoinable, e.joinableListLocked(time.Now())
+	e.mu.Unlock()
+	if notify != nil {
+		notify(list)
+	}
 }
 
 // joinLobbyWait is how long a join waits for the server to answer its lobby

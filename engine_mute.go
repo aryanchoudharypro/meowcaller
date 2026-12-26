@@ -214,6 +214,8 @@ func (e *engine) announceMuteToNewPeers(callID string) {
 	for user := range m.muteAnnounced {
 		if !connected[user] {
 			delete(m.muteAnnounced, user)
+			// They say so again if they come back.
+			delete(m.participantMuted, user)
 		}
 	}
 	if m.muteAnnounced == nil {
