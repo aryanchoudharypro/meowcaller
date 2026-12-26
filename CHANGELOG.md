@@ -7,6 +7,10 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling — group relays — `implemented`
+
+- A relay address in a group update that can't be read is skipped. It cost the whole update before: who is in the call and every other relay.
+
 ### engine, relay — keeping a call through drops — `implemented`
 
 - A call that was connected keeps redialing for a minute instead of ending after the first redials, about 16 s without a connection. WA's engine only resets its relays there and gives up on its receive timeout (`check_for_unresponsive_relay`, wasm `42d4208f` func 10859; func 11434).

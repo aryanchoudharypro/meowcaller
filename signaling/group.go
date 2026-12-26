@@ -555,9 +555,11 @@ func parseGroupRelay(node *waBinary.Node) (*GroupCallRelay, error) {
 		case "hbh_key":
 			relay.HBHKey = bytes.Clone(nodeBytes(&child))
 		case "te2":
+			// One address we can't read is no reason to lose the roster and
+			// the other relays that come with it.
 			endpoint, parseErr := parseGroupRelayEndpoint(&child)
 			if parseErr != nil {
-				return nil, parseErr
+				continue
 			}
 			relay.Endpoints = append(relay.Endpoints, endpoint)
 		}

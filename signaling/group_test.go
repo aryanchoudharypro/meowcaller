@@ -195,6 +195,10 @@ func TestParseGroupUpdatePreservesRosterRelayAndRekeyDirective(t *testing.T) {
 						"relay_id": "3", "token_id": "0", "auth_token_id": "0",
 						"relay_name": "zrh1c01", "protocol": "1",
 					}, Content: []byte{1, 2, 3, 4, 0x1f, 0x90}},
+					// One we can't read costs neither the others nor the roster.
+					{Tag: "te2", Attrs: waBinary.Attrs{
+						"relay_id": "4", "token_id": "-1", "relay_name": "zrh1c02",
+					}, Content: []byte{1, 2, 3, 5, 0x1f, 0x90}},
 				},
 			},
 		},
