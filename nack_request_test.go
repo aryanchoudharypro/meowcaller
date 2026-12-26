@@ -79,3 +79,14 @@ func TestVideoFrozenOnlyWhileTheCameraSends(t *testing.T) {
 		t.Fatal("no second request after another timeout")
 	}
 }
+
+func TestNackRequesterFollowsAStreamRestart(t *testing.T) {
+	r := newNackRequester(defaultAudioNackPolicy)
+	now := time.Now()
+	r.received(7, 30000, now)
+	r.received(7, 1, now)
+	r.received(7, 3, now)
+	if got := r.due(now.Add(50 * time.Millisecond))[7]; len(got) != 1 || got[0] != 2 {
+		t.Fatalf("asked for %v after the restart, want [2]", got)
+	}
+}

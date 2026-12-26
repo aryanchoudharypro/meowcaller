@@ -7,6 +7,24 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — calls while WhatsApp's connection is down — `implemented`
+
+- Accepting, declining, hanging up or muting while the websocket is reconnecting is sent once it is back (30 s at most), as WA Web does; it got lost before, so the others kept ringing or kept showing the old state (`WAWebVoipSendSignalingXmpp`).
+- Unmuting in that moment goes live at once. It stayed silent before, with the app showing the microphone on.
+- `OnReady` and `OnEnd` also reach a listener that registers after the fact, so a call the server refuses right after placing it no longer stays on screen. An ended call no longer comes back to life when its relay answers late, and a call whose offer can't be sent leaves nothing behind.
+- An error answer to an invite never ends the call it was for.
+- An accept for our camera that comes after we turned it off again is ignored (`handle_video_state`), and taking someone's camera in a group call sends nothing, as WA's engine does.
+- A relay with a negative token id is skipped instead of crashing the call.
+- `VideoState.From` tells whose camera state it is, for group calls.
+- Unit tests pass; NOT VALIDATED live.
+
+### engine, rtp — asking again for lost packets — `implemented`
+
+- Requests to the relay for lost packets carry sender SSRC 1 without the profile bit, as WA's engine rewrites them (`redirect_to_hbh_srtcp`). The relay ignored ours, so in a 1:1 call nothing lost came back once the relay had sent its first report. A 1:1 peer is asked directly as well.
+- Lost audio is asked for in group calls too, for each participant (`generate_aud_nacks`).
+- Someone who leaves a group call and comes back starts their numbers over: what was remembered of their old stream is forgotten. Their first packets were taken for late ones, up to 15 s of silence.
+- Unit tests pass; NOT VALIDATED live.
+
 ### relay, session, engine — voice after someone joins, long calls — `implemented`
 
 - Packets the relay hands on with a header length we had not seen before were dropped; the header's own length is used now (`wa_serialize_warp_message_s`, wasm `42d4208f` func 11008).

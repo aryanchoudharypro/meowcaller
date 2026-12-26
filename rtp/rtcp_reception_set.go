@@ -60,6 +60,13 @@ func (s *RtcpReceptionStatsSet) ObserveSenderReport(
 	stream.ObserveSenderReport(senderSSRC, ntpSeconds, ntpFraction, arrivalMs)
 }
 
+// Forget drops the state of one stream, whose numbers start over.
+func (s *RtcpReceptionStatsSet) Forget(ssrc uint32) {
+	s.mu.Lock()
+	delete(s.streams, ssrc)
+	s.mu.Unlock()
+}
+
 // Retain removes reception state for SSRCs absent from the authoritative
 // active roster.
 func (s *RtcpReceptionStatsSet) Retain(ssrcs []uint32) {

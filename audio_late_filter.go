@@ -32,6 +32,11 @@ func (f *lateAudioFilter) accept(ssrc uint32, seq uint16) {
 	}
 }
 
+// forget drops what is known of a stream that starts over.
+func (f *lateAudioFilter) forget(ssrc uint32) {
+	delete(f.highest, ssrc)
+}
+
 // seqBehind reports whether seq is at or within lateAudioWindow behind highest.
 func seqBehind(seq, highest uint16) bool {
 	// Source of truth: https://github.com/purpshell/meowcaller/commit/365da8581a90b7acc3bf2b65dd9aae5a6012af65

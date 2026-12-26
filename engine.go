@@ -42,7 +42,10 @@ type engine struct {
 	calls           map[string]*engineCall // keyed by call-id
 	sendCallNode    func(context.Context, waBinary.Node) error
 	requestCallNode func(context.Context, waBinary.Node, string) (*waBinary.Node, error)
-	rawCallHookErr  error
+	// waitConnected waits until the client is connected, false if it wasn't in
+	// time; nil when there is no client to wait for.
+	waitConnected  func(time.Duration) bool
+	rawCallHookErr error
 	// dualStream turns on dual-stream (version 3) screen sharing for calls whose
 	// media starts after it is set: see Client.SetDualStreamScreenShare.
 	dualStream atomic.Bool
@@ -247,6 +250,7 @@ type engineCall struct {
 func newEngine(c *Client) *engine {
 	e := &engine{c: c, calls: map[string]*engineCall{}}
 	if c != nil && c.wa != nil {
+		e.waitConnected = c.wa.WaitForConnection
 		e.sendCallNode = func(ctx context.Context, node waBinary.Node) error {
 			return c.wa.DangerousInternals().SendNode(ctx, node)
 		}
@@ -282,21 +286,6 @@ func (e *engine) requireRawCallAdapter() error {
 		return fmt.Errorf("meowcaller: raw call adapter is unavailable: %w", e.rawCallHookErr)
 	}
 	return nil
-}
-
-// onEndFn returns the Call's OnEnd listener under its lock (the field is unexported
-// and guarded by Call.mu; same-package engine code reads it through here).
-func (c *Call) onEndFn() func(string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.onEnd
-}
-
-// onReadyFn returns the Call's OnReady listener under its lock.
-func (c *Call) onReadyFn() func() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.onReady
 }
 
 // playerAndSink returns the Call's current Player and sink under its lock (the engine's
@@ -509,7 +498,10 @@ func (e *engine) transitionVideo(callID string, transition int) error {
 
 	var err error
 	switch {
-	case group && transition != signaling.VideoStateUpgradeAccept:
+	case group && transition == signaling.VideoStateUpgradeAccept:
+		// Source of truth: WA Web VoIP wasm 42d4208f func 12550 (video_state.cc): "%s failed, group call does not support audio video switch"; only a 1:1 peer waits for an accept.
+		e.c.log.Debug().Str("call_id", callID).Msg("a group call's camera needs no accept")
+	case group:
 		err = e.sendGroupVideoState(callID, to, creator, transition)
 	case transition == signaling.VideoStateUpgradeRequestV2:
 		orientation := 0
@@ -767,6 +759,7 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 	})
 
 	if err := cli.DangerousInternals().SendNode(ctx, offer); err != nil {
+		e.finishCall(callID, "offer_failed")
 		return nil, fmt.Errorf("send offer: %w", err)
 	}
 	e.c.log.Info().Str("call_id", callID).Bool("video", opts.Video).Msg("offer sent; media starts when the relay endpoint arrives")
@@ -1103,10 +1096,11 @@ func (e *engine) onGroupOffer(ev *events.CallOffer, update groupCallUpdate) {
 		return
 	}
 	if err = e.transmitCallNode(context.Background(), preaccept); err != nil {
+		// The preaccept only prepares the call; it rings without it, as a 1:1 call does.
 		e.c.log.Warn().Err(err).Str("call_id", ev.CallID).Msg("send group preaccept failed")
-		return
+	} else {
+		e.c.log.Info().Str("call_id", ev.CallID).Bool("video", isVideo).Msg("active group invite preaccepted")
 	}
-	e.c.log.Info().Str("call_id", ev.CallID).Bool("video", isVideo).Msg("active group invite preaccepted")
 	e.armCalleeRingTimeout(m, call)
 	if fn := e.c.incomingCallHandler(); fn != nil {
 		fn(call)
@@ -1176,7 +1170,12 @@ func (e *engine) answer(c *Call) error {
 		e.mu.Lock()
 		creator, video := m.creator, m.localVideo || m.remoteVideo
 		e.mu.Unlock()
-		if err := e.sendGroupAccept(c.id, creator, video); err != nil {
+		if err := e.sendGroupAccept(c.id, creator, video); err != nil && !e.onceConnected(c.id, "accept", func() error {
+			return e.sendGroupAccept(c.id, creator, video)
+		}, e.stillAnswered(m, c)) {
+			e.mu.Lock()
+			m.answered = false
+			e.mu.Unlock()
 			return err
 		}
 		c.setPhase(CallPhaseConnecting)
@@ -1191,6 +1190,18 @@ func (e *engine) answer(c *Call) error {
 	c.setPhase(CallPhaseConnecting)
 	e.maybeStartMedia(c.id)
 
+	if err := e.sendMuteAndAccept(c, to, creator); err != nil {
+		e.onceConnected(c.id, "accept", func() error {
+			e.mu.Lock()
+			m.acceptPending = true
+			e.mu.Unlock()
+			return e.sendMuteAndAccept(c, to, creator)
+		}, e.stillAnswered(m, c))
+	}
+	return nil
+}
+
+func (e *engine) sendMuteAndAccept(c *Call, to, creator types.JID) error {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/3987f7c809a0b1ca3296a0e9a4fbb7ce96ea3181/src/voip/facade.rs#L3870-L3875
 	mute := signaling.BuildMuteV2(c.id, to, creator, muteStateAttr(c.IsMuted()))
 	if e.muteBroadcast(c.id) {
@@ -1200,8 +1211,12 @@ func (e *engine) answer(c *Call) error {
 	if err := e.transmitCallNode(context.Background(), mute); err != nil {
 		e.c.log.Warn().Err(err).Str("call_id", c.id).Msg("send own mute_v2 failed")
 	}
-	e.sendAccept(c.id, to, creator)
-	return nil
+	return e.sendAccept(c.id, to, creator)
+}
+
+// stillAnswered reports whether c is still the call that m was when answered.
+func (e *engine) stillAnswered(m *engineCall, c *Call) func() bool {
+	return func() bool { return e.lookup(c.id) == m && c.State() != CallPhaseEnded }
 }
 
 // sendGroupAccept sends the immediate acceptance of an active-call invite to the call.
@@ -1219,12 +1234,12 @@ func (e *engine) sendGroupAccept(callID string, creator types.JID, video bool) e
 
 // sendAccept sends the callee <accept> (once), in the WA-Web format (metadata +
 // single rate — the peer keeps the call alive with this; capability+both-rates fails).
-func (e *engine) sendAccept(callID string, to, creator types.JID) {
+func (e *engine) sendAccept(callID string, to, creator types.JID) error {
 	e.mu.Lock()
 	m := e.calls[callID]
 	if m == nil || !m.acceptPending {
 		e.mu.Unlock()
-		return
+		return nil
 	}
 	isVideo := m.localVideo || m.remoteVideo
 	m.acceptPending = false
@@ -1250,7 +1265,7 @@ func (e *engine) sendAccept(callID string, to, creator types.JID) {
 	accept.Attrs["id"] = e.c.wa.DangerousInternals().GenerateRequestID()
 	if err := e.transmitCallNode(context.Background(), accept); err != nil {
 		e.c.log.Error().Err(err).Str("call_id", callID).Msg("send accept failed")
-		return
+		return fmt.Errorf("meowcaller: send accept: %w", err)
 	}
 	e.c.log.Info().Str("call_id", callID).Bool("video", isVideo).Msg("accepted")
 
@@ -1276,6 +1291,7 @@ func (e *engine) sendAccept(callID string, to, creator types.JID) {
 			e.c.log.Warn().Err(err).Str("call_id", callID).Msg("deferred video orientation failed")
 		}
 	}
+	return nil
 }
 
 // reject declines an inbound call. Once it was answered there is nothing to
@@ -1296,7 +1312,8 @@ func (e *engine) reject(c *Call, reason string) error {
 	rej := signaling.BuildRejectWithReason(c.id, to, creator, reason)
 	rej.Attrs["id"] = e.nextCallNodeID()
 	e.finishCall(c.id, "rejected")
-	if err := e.transmitCallNode(context.Background(), rej); err != nil {
+	send := func() error { return e.transmitCallNode(context.Background(), rej) }
+	if err := send(); err != nil && !e.onceConnected(c.id, "reject", send, nil) {
 		return fmt.Errorf("send reject: %w", err)
 	}
 	return nil
@@ -1327,7 +1344,8 @@ func (e *engine) hangupWithReason(c *Call, reason string) error {
 		term = signaling.BuildWaitingRoomLeave(c.id, m.creator, e.nextCallNodeID())
 	}
 	e.finishCall(c.id, reason)
-	if err := e.transmitCallNode(context.Background(), term); err != nil {
+	send := func() error { return e.transmitCallNode(context.Background(), term) }
+	if err := send(); err != nil && !e.onceConnected(c.id, "terminate", send, nil) {
 		return fmt.Errorf("send terminate: %w", err)
 	}
 	return nil
@@ -1965,8 +1983,9 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 		e.onMuteAnnounceAck(ack.AttrGetter().OptionalString("id"), ack.AttrGetter().OptionalString("error"))
 	}
 	var invite pendingInvite
+	wasInvite := false
 	if ackKind == "offer" {
-		invite, _ = e.settleInvite(ack.AttrGetter().OptionalString("id"))
+		invite, wasInvite = e.settleInvite(ack.AttrGetter().OptionalString("id"))
 	}
 	if errCode := ack.AttrGetter().String("error"); errCode != "" {
 		callID := invite.callID
@@ -1984,7 +2003,7 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 				Msg("server refused an offer sent again to one device; the call goes on")
 			return
 		}
-		if !callAckErrorEndsCall(ackType) {
+		if wasInvite || !callAckErrorEndsCall(ackType) {
 			e.c.log.Warn().Str("call_id", callID).Str("ack_type", ackType).Str("error_code", errCode).
 				Msg("server refused a call stanza; call goes on")
 			return
@@ -2254,7 +2273,7 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 			if why := e.videoStateIgnored(callNode, &kids[0]); why != "" {
 				e.c.log.Debug().Str("call_id", kids[0].AttrGetter().OptionalString("call-id")).Str("why", why).Msg("ignoring video state")
 			} else {
-				e.onVideoStanza(&kids[0])
+				e.onVideoStanza(&kids[0], videoStateSender(callNode))
 			}
 		}
 		return true
@@ -2281,7 +2300,7 @@ func (e *engine) ackVideoStanza(callNode *waBinary.Node) {
 // onVideoStanza handles an inbound standalone <video> state stanza — the peer's video
 // on/off and device orientation — and fires the Call's OnVideoState listener. whatsmeow
 // surfaces no event for it (same as mute_v2), so it is intercepted here.
-func (e *engine) onVideoStanza(v *waBinary.Node) {
+func (e *engine) onVideoStanza(v *waBinary.Node, from types.JID) {
 	ag := v.AttrGetter()
 	callID := ag.String("call-id")
 	if callID == "" {
@@ -2319,6 +2338,12 @@ func (e *engine) onVideoStanza(v *waBinary.Node) {
 	case signaling.VideoStateDisabled, signaling.VideoStateStopped:
 		m.remoteVideo = false
 	case signaling.VideoStateUpgradeAccept:
+		if !m.localVideo {
+			// Source of truth: WA Web VoIP wasm 42d4208f handle_video_state (func 12712) -> handle_peer_video_auto_accept_upgrade: "ignore kVideoStateUpgradeRequest, not in requesting state."
+			e.mu.Unlock()
+			e.c.log.Info().Str("call_id", callID).Msg("ignoring an accept for a camera that is off again")
+			return
+		}
 		m.setLocalVideo(true)
 		m.videoGate = false
 		announceEnabled = true
@@ -2371,6 +2396,7 @@ func (e *engine) onVideoStanza(v *waBinary.Node) {
 				Upgrade:     state == signaling.VideoStateUpgradeRequest || state == signaling.VideoStateUpgradeRequestV2,
 				Orientation: orientation,
 				Raw:         state,
+				From:        from.ToNonAD(),
 			})
 		}
 	}
@@ -2487,9 +2513,7 @@ func (e *engine) finishCall(callID, reason string) {
 		}
 	}
 	call.setPhase(CallPhaseEnded)
-	if fn := call.onEndFn(); fn != nil {
-		fn(reason)
-	}
+	call.notifyEnd(reason)
 }
 
 // installCallAckHook injects an "ack" entry into whatsmeow's unexported nodeHandlers map
@@ -2804,7 +2828,7 @@ func parseIndexedTokens(node *waBinary.Node, tag string) [][]byte {
 				id = n
 			}
 		}
-		if id >= maxRelayTokens {
+		if id < 0 || id >= maxRelayTokens {
 			continue
 		}
 		for len(tokens) <= id {

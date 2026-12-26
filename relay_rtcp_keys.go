@@ -2,8 +2,10 @@ package meowcaller
 
 import (
 	"bytes"
+	"slices"
 	"sync"
 
+	"github.com/purpshell/meowcaller/rtp"
 	"github.com/purpshell/meowcaller/srtp"
 )
 
@@ -16,7 +18,7 @@ type relayRTCPKeys struct {
 	key        []byte
 	candidates []srtp.HbhSrtcpVariant
 	chosen     int
-	sendIndex  map[uint32]uint32
+	sendIndex  uint32
 }
 
 func newRelayRTCPKeys(hbhKey []byte) *relayRTCPKeys {
@@ -44,7 +46,7 @@ func (k *relayRTCPKeys) update(hbhKey []byte) bool {
 	k.key = bytes.Clone(raw)
 	k.candidates = srtp.HbhSrtcpReceiveCandidates(raw)
 	k.chosen = -1
-	k.sendIndex = make(map[uint32]uint32)
+	k.sendIndex = 0
 	return true
 }
 
@@ -78,21 +80,32 @@ func (k *relayRTCPKeys) unprotect(senderSSRC uint32, packet []byte) ([]byte, uin
 	return nil, 0, "", false, false
 }
 
-// protect seals RTCP of ours for the relay under the send keying that goes
-// with the one the relay's RTCP authenticated under (uplink for downlink,
-// plain for plain). It reports false until the relay's RTCP has told which.
-func (k *relayRTCPKeys) protect(senderSSRC uint32, plain []byte) ([]byte, bool) {
-	// Source of truth: WA Web VoIP wasm rEjXwUYzMaj recreate_and_setup_hbh_srtcp (send uplink or plain), AES_CM_128_HMAC_SHA1_80 (10-byte tag)
+// hopRTCPSSRC is the sender SSRC of hop-by-hop RTCP, ours and the relay's:
+// WA's engine rewrites its feedback to it and drops relay RTCP under any other.
+const hopRTCPSSRC = 1
+
+// protectNACK seals a NACK of ours for the relay, under the send keying that
+// goes with the one the relay's RTCP authenticated under (uplink for downlink,
+// plain for plain), or the plain one until the relay has sent any. It reports
+// false when the call has no hop-by-hop key.
+func (k *relayRTCPKeys) protectNACK(mediaSSRC uint32, seqs []uint16) ([]byte, bool) {
+	// Source of truth: WA VoIP wasm 42d4208f redirect_to_hbh_srtcp (func 8865: sender SSRC 1, profile bit cleared), validate_rtcp_fb_and_extract_media_ssrc (func 8863: "dropping RTCP with unexpected ssrc"), recreate_and_setup_hbh_srtcp (func 8973)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.chosen < 0 {
+	variant := k.chosen
+	if variant < 0 {
+		// ASSUMPTION: every relay seen so far used the plain keying; wrong once
+		// one uses downlink, and then only until its first RTCP.
+		variant = slices.IndexFunc(k.candidates, func(c srtp.HbhSrtcpVariant) bool { return c.Name == "plain" })
+	}
+	if variant < 0 {
 		return nil, false
 	}
-	index := k.sendIndex[senderSSRC] + 1
-	packet, err := srtp.ProtectSrtcp(&k.candidates[k.chosen].SendKeys, senderSSRC, index, plain)
+	packet, err := srtp.ProtectSrtcp(&k.candidates[variant].SendKeys, hopRTCPSSRC, k.sendIndex+1,
+		rtp.BuildGenericNACK(hopRTCPSSRC, mediaSSRC, seqs, false))
 	if err != nil {
 		return nil, false
 	}
-	k.sendIndex[senderSSRC] = index
+	k.sendIndex++
 	return packet, true
 }

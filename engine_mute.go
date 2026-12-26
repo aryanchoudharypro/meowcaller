@@ -44,7 +44,10 @@ func (e *engine) muteTarget(callID string) (to, creator types.JID, ok bool) {
 	}
 }
 
-// setMuted applies and announces this client's microphone state.
+// setMuted applies this client's microphone state and announces it. Muting
+// counts at once. Unmuting goes live once it is announced, or once the
+// announcement is sure to follow because it only waits for the connection: the
+// call's sound doesn't pass through that one.
 func (e *engine) setMuted(c *Call, muted bool) error {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/3987f7c809a0b1ca3296a0e9a4fbb7ce96ea3181/src/voip/facade.rs#L3876-L3913
 	if c.State() == CallPhaseEnded {
@@ -52,14 +55,30 @@ func (e *engine) setMuted(c *Call, muted bool) error {
 	}
 	c.muteMu.Lock()
 	defer c.muteMu.Unlock()
-	to, creator, ok := e.muteTarget(c.id)
-	if !ok {
-		c.setMutedLocal(muted)
-		e.c.log.Debug().Str("call_id", c.id).Bool("muted", muted).Msg("mute recorded locally, call not answered yet")
-		return nil
-	}
 	if muted {
 		c.setMutedLocal(true)
+	}
+	err := e.announceMute(c, muted)
+	if err != nil {
+		later := e.onceConnected(c.id, "mute_v2", func() error {
+			c.muteMu.Lock()
+			defer c.muteMu.Unlock()
+			return e.announceMute(c, c.IsMuted())
+		}, func() bool { return c.State() != CallPhaseEnded })
+		if !later {
+			return err
+		}
+	}
+	c.setMutedLocal(muted)
+	return nil
+}
+
+// announceMute tells the others our microphone state.
+func (e *engine) announceMute(c *Call, muted bool) error {
+	to, creator, ok := e.muteTarget(c.id)
+	if !ok {
+		e.c.log.Debug().Str("call_id", c.id).Bool("muted", muted).Msg("mute recorded locally, call not answered yet")
+		return nil
 	}
 	if peers := e.connectedGroupPeers(c.id); len(peers) > 0 {
 		// Source of truth: WA VoIP wasm wa_system_make_and_send_mute_v2_msg; phones in group calls send mute_v2 to each participant, not to <call-id>@call.
@@ -77,7 +96,6 @@ func (e *engine) setMuted(c *Call, muted bool) error {
 		if firstErr != nil {
 			return fmt.Errorf("meowcaller: send mute_v2: %w", firstErr)
 		}
-		c.setMutedLocal(muted)
 		e.c.log.Info().Str("call_id", c.id).Bool("muted", muted).Int("participants", len(peers)).Msg("announced own mute state")
 		return nil
 	}
@@ -91,7 +109,6 @@ func (e *engine) setMuted(c *Call, muted bool) error {
 		e.c.log.Warn().Err(err).Str("call_id", c.id).Bool("muted", muted).Msg("send own mute_v2 failed")
 		return fmt.Errorf("meowcaller: send mute_v2: %w", err)
 	}
-	c.setMutedLocal(muted)
 	e.c.log.Info().Str("call_id", c.id).Bool("muted", muted).Msg("announced own mute state")
 	return nil
 }

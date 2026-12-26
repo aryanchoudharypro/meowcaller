@@ -473,6 +473,11 @@ func (r *rtpReplayFilter) Duplicate(ssrc uint32, seq uint16) bool {
 	return false
 }
 
+// forget drops what is known of a stream that starts over.
+func (r *rtpReplayFilter) forget(ssrc uint32) {
+	delete(r.streams, ssrc)
+}
+
 // attachP2P adds a direct path beside the relays once it opens.
 func (f *relayFanout) attachP2P(conn *p2p.Conn) {
 	go func() {

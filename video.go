@@ -53,6 +53,9 @@ type VideoState struct {
 	Orientation int
 	// Raw is the unmapped "state" attribute value.
 	Raw int
+	// From is who said so, without their device. On a group call it tells whose
+	// camera it is.
+	From types.JID
 }
 
 // ParticipantVideoFrame is one authenticated H.264 access unit attributed to a

@@ -96,6 +96,12 @@ func (r *nackRequester) received(ssrc uint32, seq uint16, now time.Time) bool {
 		return false
 	}
 	d := int16(seq - s.highest)
+	if d <= -lateAudioWindow {
+		// The sender started its numbers over.
+		clear(s.missing)
+		s.highest = seq
+		return false
+	}
 	if d <= 0 {
 		if _, ok := s.missing[seq]; ok {
 			delete(s.missing, seq)

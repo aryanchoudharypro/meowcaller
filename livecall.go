@@ -20,23 +20,28 @@ type Call struct {
 	id   string
 	peer types.JID
 
-	mu                sync.Mutex
-	phase             CallPhase
-	activeAt          time.Time
-	player            *Player
-	sink              AudioSink
-	onReady           func()
-	onEnd             func(reason string)
-	onState           func(CallPhase)
-	onPeerAccept      func()
-	peerAccepted      bool
-	acceptNotified    bool
-	onMuteState       func(muted bool)
-	onInterrupt       func(interrupted bool)
-	onBatteryLow      func()
-	onMuteRequest     func(by types.JID)
-	onParticipantMute func(user types.JID, muted bool)
-	onInviteRefused   func(user types.JID, code string)
+	mu       sync.Mutex
+	phase    CallPhase
+	activeAt time.Time
+	player   *Player
+	sink     AudioSink
+	onReady  func()
+	onEnd    func(reason string)
+	// ready and endPending say that the call connected, or ended with
+	// endReason, for a listener that registers after it happened.
+	ready, readyNotified bool
+	endPending           bool
+	endReason            string
+	onState              func(CallPhase)
+	onPeerAccept         func()
+	peerAccepted         bool
+	acceptNotified       bool
+	onMuteState          func(muted bool)
+	onInterrupt          func(interrupted bool)
+	onBatteryLow         func()
+	onMuteRequest        func(by types.JID)
+	onParticipantMute    func(user types.JID, muted bool)
+	onInviteRefused      func(user types.JID, code string)
 	// removedBy is who sent the user_removed terminate that ended the call.
 	removedBy types.JID
 	muted     bool
@@ -952,18 +957,60 @@ func (c *Call) SendVideoWithDuration(accessUnit []byte, duration time.Duration) 
 }
 
 // OnReady registers a callback fired once media is flowing (relay bound, first frames
-// exchanged).
+// exchanged), at once if that happened before anyone was listening.
 func (c *Call) OnReady(fn func()) {
 	c.mu.Lock()
 	c.onReady = fn
+	late := fn != nil && c.ready && !c.readyNotified && c.phase != CallPhaseEnded
+	if late {
+		c.readyNotified = true
+	}
 	c.mu.Unlock()
+	if late {
+		fn()
+	}
 }
 
-// OnEnd registers a callback fired when the call ends, with a short reason string.
+// OnEnd registers a callback fired when the call ends, with a short reason
+// string. A call that ended before anyone was listening (the server refusing it
+// at once) fires it right away.
 func (c *Call) OnEnd(fn func(reason string)) {
 	c.mu.Lock()
 	c.onEnd = fn
+	late := fn != nil && c.endPending
+	reason := c.endReason
+	if late {
+		c.endPending = false
+	}
 	c.mu.Unlock()
+	if late {
+		fn(reason)
+	}
+}
+
+func (c *Call) notifyReady() {
+	c.mu.Lock()
+	if c.phase == CallPhaseEnded {
+		c.mu.Unlock()
+		return
+	}
+	c.ready = true
+	fn := c.onReady
+	c.readyNotified = fn != nil
+	c.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (c *Call) notifyEnd(reason string) {
+	c.mu.Lock()
+	fn := c.onEnd
+	c.endPending, c.endReason = fn == nil, reason
+	c.mu.Unlock()
+	if fn != nil {
+		fn(reason)
+	}
 }
 
 // OnStateChange registers a callback fired on each phase transition.
@@ -1172,7 +1219,8 @@ func (c *Call) onMuteStateFn() func(bool) {
 // setPhase advances the call's phase and fires OnStateChange (used by the engine).
 func (c *Call) setPhase(next CallPhase) {
 	c.mu.Lock()
-	if c.phase == next {
+	// An ended call stays ended, whatever a relay that connects late says.
+	if c.phase == next || c.phase == CallPhaseEnded {
 		c.mu.Unlock()
 		return
 	}

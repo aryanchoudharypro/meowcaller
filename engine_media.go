@@ -714,9 +714,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 				return
 			}
 			call.setPhase(CallPhaseActive)
-			if fn := call.onReadyFn(); fn != nil {
-				fn()
-			}
+			call.notifyReady()
 		})
 	}
 
@@ -1322,8 +1320,8 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	screenReceiveStates := make(map[screenStreamKey]*videoReceiveState)
 	appDataReceivers := make(map[*participantAudioReceiver]*appDataReceiver)
 	lastVideoPLI := make(map[uint32]time.Time)
-	// Lost audio and camera packets of a 1:1 call are asked for again with a
-	// NACK, as WA's engine does (enable_hbh_nack_audio/video). Only audio an
+	// Lost audio packets, and the camera's in a 1:1 call, are asked for again
+	// with a NACK, as WA's engine does (enable_hbh_nack_audio/video). Only audio an
 	// OpusPacketSink plays can use a late packet; the MLow and in-loop Opus
 	// decoders here cannot go back.
 	// The camera's last packet and last whole frame, for WA's freeze keyframe
@@ -1334,15 +1332,14 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	relayKeys := newRelayRTCPKeys(rd.hbhKey)
 	videoNacks := newNackRequester(defaultVideoNackPolicy)
 	opusPassthrough := func() bool {
-		if groupMode.Load() || groupMixing.Load() || call == nil || !call.peerSendsOpus.Load() {
+		if groupMixing.Load() || call == nil || !call.peerSendsOpus.Load() {
 			return false
 		}
 		_, sink := callPlayerSink(call)
 		_, ok := sink.(OpusPacketSink)
 		return ok
 	}
-	// The same for a group call, where a packet that comes out of order can
-	// still play; nothing is asked for again there.
+	// The same once several people are played side by side.
 	participantOpusPassthrough := func() bool {
 		if !groupMixing.Load() || call == nil {
 			return false
@@ -1502,15 +1499,18 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	var nacksSent uint64
 	sendNACK := func(sender *mediaSrtcpSender, ssrc uint32, seqs []uint16, video bool) {
 		// Hop by hop to the relay, which resends from its own cache, as WA
-		// sends its NACKs (enable_hbh_nack_audio/video); end to end to the
-		// peer until the relay's RTCP has shown which keying it uses.
-		packet, hop := relayKeys.protect(sender.ssrc, rtp.BuildGenericNACK(sender.ssrc, ssrc, seqs, sender.profile))
+		// sends its NACKs (enable_hbh_nack_audio/video). A 1:1 peer is asked
+		// end to end too: that is what got packets back in live calls, and a
+		// second copy is dropped as a duplicate.
+		packet, hop := relayKeys.protectNACK(ssrc, seqs)
 		var err error
-		if !hop {
-			packet, err = sender.genericNACK(ssrc, seqs)
-		}
-		if err == nil {
+		if hop {
 			_, err = ch.Send(packet)
+		}
+		if err == nil && (!hop || !groupMode.Load()) {
+			if packet, err = sender.genericNACK(ssrc, seqs); err == nil {
+				_, err = ch.Send(packet)
+			}
 		}
 		if err != nil {
 			log.Debug().Err(err).Uint32("ssrc", ssrc).Bool("video", video).Msg("failed to send a NACK")
@@ -1533,14 +1533,18 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				if call == nil || groupMode.Load() {
+				if call == nil {
 					continue
 				}
 				audioNacks.setLimits(int(call.audioNackMaxSeqs.Load()), time.Duration(call.audioNackMaxAgeMs.Load())*time.Millisecond)
-				if !call.audioNackOff.Load() && opusPassthrough() {
+				// Source of truth: WA VoIP wasm 42d4208f generate_aud_nacks (func 5823): one per participant's audio stream, in group calls too.
+				if !call.audioNackOff.Load() && (opusPassthrough() || participantOpusPassthrough()) {
 					for ssrc, seqs := range audioNacks.due(now) {
 						sendNACK(audioRtcp, ssrc, seqs, false)
 					}
+				}
+				if groupMode.Load() {
+					continue
 				}
 				if !call.videoNackOff.Load() {
 					for ssrc, seqs := range videoNacks.due(now) {
@@ -1673,6 +1677,20 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	monoMs := func() uint64 { return uint64(time.Since(mediaStart).Milliseconds()) }
 	audioLatest := make(map[uint32]uint32)
 	lateAudio := newLateAudioFilter()
+	// Whose stream each SSRC was when we last looked. Someone who leaves and
+	// comes back keeps the SSRC but starts its numbers over, so what we
+	// remember of the old stream has to go or their first packets are taken
+	// for late ones.
+	streamOwners := make(map[uint32]*participantAudioReceiver)
+	forgetStream := func(ssrc uint32) {
+		rtpDedup.forget(ssrc)
+		lateAudio.forget(ssrc)
+		audioNacks.forget(ssrc)
+		videoNacks.forget(ssrc)
+		audioReception.Forget(ssrc)
+		videoReception.Forget(ssrc)
+		delete(audioLatest, ssrc)
+	}
 	var lateAudioDropped uint64
 
 	// playDecodedAudio takes one decoded audio packet, from its own RTP packet or carried inside
@@ -1963,6 +1981,15 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			for receiver := range appDataReceivers {
 				if _, active := activeReceivers[receiver]; !active {
 					delete(appDataReceivers, receiver)
+				}
+			}
+			for receiver := range activeReceivers {
+				for _, ssrc := range receiver.allSSRCs() {
+					if owner := streamOwners[ssrc]; owner != nil && owner != receiver {
+						forgetStream(ssrc)
+						log.Info().Str("call_id", callID).Uint32("ssrc", ssrc).Msg("participant is back; starting its stream over")
+					}
+					streamOwners[ssrc] = receiver
 				}
 			}
 			rosterGeneration = currentRosterGeneration

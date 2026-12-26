@@ -94,6 +94,11 @@ type participantAudioReceiver struct {
 	staleKeyPackets int
 }
 
+// allSSRCs lists the streams we receive from this participant.
+func (r *participantAudioReceiver) allSSRCs() []uint32 {
+	return append([]uint32{r.ssrc, r.videoSSRC, r.appDataSSRC}, r.screenSSRCs[:]...)
+}
+
 // staleSenderKeyPackets is how many audio packets on the keys from before an
 // epoch (about three seconds of 60 ms frames) make us send that participant
 // the epoch, past the few that were in flight when it changed.

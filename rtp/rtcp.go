@@ -108,7 +108,11 @@ type RtcpReceptionStats struct {
 func (s *RtcpReceptionStats) Observe(ssrc uint32, sequence uint16, rtpTimestamp uint32, arrivalMs uint64, clockRate uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.hasSsrc || s.ssrc != ssrc {
+	// A jump this far, forward or back, is a sender that started its numbers
+	// over (RFC 3550 A.1, MAX_DROPOUT and MAX_MISORDER), not loss.
+	jump := sequence - s.maxSequence
+	restarted := jump > 3000 && jump < 65536-256
+	if !s.hasSsrc || s.ssrc != ssrc || restarted {
 		s.sequenceCycles = 0
 		s.expectedPrior = 0
 		s.receivedPrior = 0

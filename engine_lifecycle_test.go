@@ -91,7 +91,7 @@ func TestCallVideoUpgradeGatesUntilPeerAcceptAndCanStop(t *testing.T) {
 		t.Fatalf("upgrade sender state = active:%v gated:%v, want true,true", active, gated)
 	}
 
-	eng.onVideoStanza(videoStateNode(signaling.VideoStateUpgradeAccept))
+	eng.onVideoStanza(videoStateNode(signaling.VideoStateUpgradeAccept), peerJID())
 	if len(sent) != 2 || sent[1].GetChildren()[0].AttrGetter().Int("state") != signaling.VideoStateEnabled {
 		t.Fatalf("peer acceptance sent %#v, want state=1 announcement after state=4", sent)
 	}
@@ -210,7 +210,7 @@ func TestInboundVideoStopOnlyDisablesRemoteFlow(t *testing.T) {
 	var got VideoState
 	call.OnVideoState(func(state VideoState) { got = state })
 
-	eng.onVideoStanza(videoStateNode(signaling.VideoStateStopped))
+	eng.onVideoStanza(videoStateNode(signaling.VideoStateStopped), peerJID())
 
 	if got.Raw != signaling.VideoStateStopped {
 		t.Fatalf("video callback state = %d, want 6", got.Raw)
@@ -231,7 +231,7 @@ func TestInboundVideoEnabledDoesNotRestartLocalFlow(t *testing.T) {
 	m.remoteVideo = false
 	m.videoTx = &videoSender{}
 
-	eng.onVideoStanza(videoStateNode(signaling.VideoStateEnabled))
+	eng.onVideoStanza(videoStateNode(signaling.VideoStateEnabled), peerJID())
 
 	if active, _ := senderVideoState(m.videoTx); active {
 		t.Fatal("peer enabling video restarted the local sender")
@@ -252,7 +252,7 @@ func TestInboundVideoEnabledAcceptsPendingLocalUpgrade(t *testing.T) {
 	var keyframeRequests int
 	call.OnVideoKeyframeRequest(func() { keyframeRequests++ })
 
-	eng.onVideoStanza(videoStateNode(signaling.VideoStateEnabled))
+	eng.onVideoStanza(videoStateNode(signaling.VideoStateEnabled), peerJID())
 
 	if active, gated := senderVideoState(m.videoTx); !active || gated {
 		t.Fatalf("pending sender after peer enabled = active:%v gated:%v, want true,false", active, gated)
@@ -279,7 +279,7 @@ func TestInboundVideoUpgradeWaitsForExplicitAcceptance(t *testing.T) {
 	var got VideoState
 	call.OnVideoState(func(state VideoState) { got = state })
 
-	eng.onVideoStanza(videoStateNode(signaling.VideoStateUpgradeRequestV2))
+	eng.onVideoStanza(videoStateNode(signaling.VideoStateUpgradeRequestV2), peerJID())
 
 	if !got.Upgrade || got.Raw != signaling.VideoStateUpgradeRequestV2 {
 		t.Fatalf("video callback = %+v, want pending state 11", got)
@@ -302,7 +302,7 @@ func TestVideoAcceptanceRequestsSourceKeyframe(t *testing.T) {
 	var requests int
 	call.OnVideoKeyframeRequest(func() { requests++ })
 
-	eng.onVideoStanza(videoStateNode(signaling.VideoStateUpgradeAccept))
+	eng.onVideoStanza(videoStateNode(signaling.VideoStateUpgradeAccept), peerJID())
 
 	if requests != 1 {
 		t.Fatalf("keyframe requests = %d, want 1", requests)

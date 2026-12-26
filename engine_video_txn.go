@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/types"
 
 	"github.com/purpshell/meowcaller/signaling"
 )
@@ -22,15 +23,22 @@ func (e *engine) videoStateNode(params signaling.VideoStateParams) waBinary.Node
 	return signaling.BuildVideoStateWithParams(params)
 }
 
+// videoStateSender is who sent the <video state> in this <call>.
+func videoStateSender(callNode *waBinary.Node) types.JID {
+	// Source of truth: WA Web VoIP wasm 42d4208f handle_video_state (func 12712, basic.cc), which looks its peer up by the sender.
+	ag := callNode.AttrGetter()
+	if participant := ag.OptionalJIDOrEmpty("participant"); !participant.IsEmpty() {
+		return participant
+	}
+	return ag.OptionalJIDOrEmpty("from")
+}
+
 // videoStateIgnored reports why a received <video state> must not change the
 // call, or "": it came from another device of ours, or a newer one from the same
 // participant was already handled.
 func (e *engine) videoStateIgnored(callNode, video *waBinary.Node) string {
 	// Source of truth: WA Web VoIP wasm 42d4208f handle_video_state (func 12712, basic.cc): "ignoring VideoState from self-other-device", "stale stanza from peer"
-	from := callNode.AttrGetter().OptionalJIDOrEmpty("from")
-	if participant := callNode.AttrGetter().OptionalJIDOrEmpty("participant"); !participant.IsEmpty() {
-		from = participant
-	}
+	from := videoStateSender(callNode)
 	if e.isOwnUser(from) {
 		return "own_other_device"
 	}
