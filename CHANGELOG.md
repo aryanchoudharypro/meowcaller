@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — offers a callee device can't decrypt — `implemented`
+
+- The offer is sent again, sealed afresh, to a device that rejects it with reason "enc", also when media already runs. Media starts on the offer's ack, before any reject can come, so the "already answered" check by call phase skipped every retry and the call could not reach that person until they called first. Now only an accept or the end of the call stops it.
+- Unit tests pass; NOT VALIDATED live.
+
 ### signaling — group relays — `implemented`
 
 - A relay address in a group update that can't be read is skipped. It cost the whole update before: who is in the call and every other relay.

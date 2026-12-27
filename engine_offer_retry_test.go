@@ -56,3 +56,23 @@ func TestEncRejectKeepsTheCallAndTakesOnlyNewerCounts(t *testing.T) {
 		t.Fatal("a device the offer never went to was answered")
 	}
 }
+
+// An outgoing call's media starts on the offer's ack, before any reject can
+// come, so a device that couldn't decrypt the offer is still answered then;
+// once the callee answers it no longer is.
+func TestEncRejectIsAnsweredWhileMediaRunsBeforeTheAnswer(t *testing.T) {
+	device := peerJID()
+	device.Device = 7
+	eng, call := testEngineWithOutgoingCallToDevices([]types.JID{device})
+	call.setPhase(CallPhaseConnecting)
+	reg := []byte{0, 0, 0, 9}
+	ev := &events.CallReject{BasicCallMeta: types.BasicCallMeta{From: device, CallID: "CID"}, Data: encReject("1", reg)}
+	if _, ok := eng.claimOfferRetry(ev); !ok {
+		t.Fatal("an enc reject during early media was not answered")
+	}
+	call.markPeerAccepted()
+	ev.Data = encReject("2", reg)
+	if _, ok := eng.claimOfferRetry(ev); ok {
+		t.Fatal("an enc reject after the answer was answered")
+	}
+}

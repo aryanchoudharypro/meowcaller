@@ -120,7 +120,10 @@ func (e *engine) claimOfferRetry(ev *events.CallReject) (offerRetry, bool) {
 		e.mu.Unlock()
 		return offerRetry{}, false
 	}
-	if phase := m.call.State(); phase != CallPhaseCalling && phase != CallPhaseRinging {
+	// Media starts as soon as the offer's ack brings a relay, so the phase is
+	// Connecting long before anyone answers: only an accept or the end of the
+	// call settles it.
+	if m.call.State() == CallPhaseEnded || m.call.isPeerAccepted() {
 		e.mu.Unlock()
 		log.Debug().Msg("callee already answered; not sending the offer again")
 		return offerRetry{}, false
