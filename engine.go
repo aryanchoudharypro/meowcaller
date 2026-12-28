@@ -1832,6 +1832,12 @@ func (e *engine) applyVoipSettingsCodec(m *engineCall, node *waBinary.Node, call
 				m.call.audioNackMaxSeqs.Store(int32(vs.AudioNackMaxSeqs))
 				m.call.audioNackMaxAgeMs.Store(int32(vs.AudioNackMaxAgeMs))
 			}
+			if vs.HBHWarpMIBitmap&1 != 0 {
+				// We put no WARP messages on our packets, so there is still
+				// nothing to sign; it's the time to start doing both.
+				e.c.log.Warn().Str("call_id", callID).Int("bitmap", vs.HBHWarpMIBitmap).
+					Msg("server asks for relay signatures on media that carries WARP messages")
+			}
 			if vs.Enable48kHzRTPClock && m.call != nil {
 				m.call.peerClock48k.Store(true)
 				e.c.log.Info().Str("call_id", callID).

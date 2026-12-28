@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### srtp — hop-by-hop WARP signature — `implemented`
+
+- `HbhWarpSigner`: the HMAC-SHA256 a relay can ask for on packets that carry a WARP message, its key from `<hbh_key>` ("warp auth salt", "warp auth key"), and WA's rule for which packets get it (wasm `xITnYFuHrtk` func 11703, 11707, 11710, 13868). Nothing we send qualifies yet: we put no WARP messages on our packets and send no hop-by-hop FEC. With the bitmap at 2, as the server sends it, WA doesn't sign voice or video either.
+- Expected values computed separately in Python; NOT VALIDATED live.
+
 ### engine — group relay latencies — `implemented`
 
 - A cross-POP relay (`xtoken_id`) is reported to the others as 0 ms, as WA's engine does (wasm `xITnYFuHrtk` func 11722). We said nothing about it, and WA elects the relay the most participants reported (func 11718): a phone that joined on 2026-12-28 went to another relay than ours and nobody heard it.

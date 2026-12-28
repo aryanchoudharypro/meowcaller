@@ -99,3 +99,16 @@ func TestVoipSettingsReadVideoNumberingAndBuckets(t *testing.T) {
 		t.Fatalf("settings = %+v (%v)", vs, err)
 	}
 }
+
+func TestParseVoipSettingsRelaySignatures(t *testing.T) {
+	for raw, want := range map[string]int{
+		`{"options":{"enable_hbh_warp_mi_req_bitmap":"2"}}`: 2, // as sent on 2026-12-28
+		`{"options":{"enable_hbh_warp_mi_req_bitmap":3}}`:   3,
+		`{"options":{}}`: 0,
+	} {
+		vs, err := ParseVoipSettings([]byte(raw))
+		if err != nil || vs.HBHWarpMIBitmap != want {
+			t.Errorf("%s: bitmap %d (%v), want %d", raw, vs.HBHWarpMIBitmap, err, want)
+		}
+	}
+}

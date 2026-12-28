@@ -92,6 +92,9 @@ type VoipSettings struct {
 	// AudioNackMaxAgeMs rc.audio_nack_max_jb_delay; 0 if absent.
 	AudioNackMaxSeqs  int
 	AudioNackMaxAgeMs int
+	// HBHWarpMIBitmap mirrors options.enable_hbh_warp_mi_req_bitmap: which
+	// packets the relay wants signed (srtp.HbhWarpSigner); 0 if absent.
+	HBHWarpMIBitmap int
 	// ABTestBuckets mirrors test.bucket_id_list.
 	ABTestBuckets string
 	// VideoTxnSend and VideoTxnEnforce mirror
@@ -210,6 +213,7 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 			AudioNack              *flexString `json:"enable_hbh_nack_audio"`
 			VideoNack              *flexString `json:"enable_hbh_nack_video"`
 			AudioNackMaxSeqs       flexString  `json:"audio_nack_max_seq_req"`
+			HBHWarpMIBitmap        flexString  `json:"enable_hbh_warp_mi_req_bitmap"`
 			VideoTxnSend           flexString  `json:"video_state_txn_id_send_enabled"`
 			VideoTxnEnforce        flexString  `json:"video_state_txn_id_recv_enforce"`
 		} `json:"options"`
@@ -263,6 +267,7 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 		VideoNackOff:             doc.Options.VideoNack != nil && !settingIsOn(string(*doc.Options.VideoNack)),
 		AudioNackMaxSeqs:         atoiOrZero(string(doc.Options.AudioNackMaxSeqs)),
 		AudioNackMaxAgeMs:        atoiOrZero(string(doc.RC.NackMaxAgeMs)),
+		HBHWarpMIBitmap:          atoiOrZero(string(doc.Options.HBHWarpMIBitmap)),
 	}
 	lg.Debug().
 		Bool("use_mlow_codec_v1", vs.UseMlowCodecV1).
