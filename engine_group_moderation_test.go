@@ -5,8 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 func activeGroupCall(t *testing.T) (*engine, *Call, func() []string) {
@@ -253,5 +256,25 @@ func TestRefusedMuteStateGoesToTheNewParticipantOnceMore(t *testing.T) {
 	}
 	if _, again := eng.muteAnnounces[ids[1]]; again {
 		t.Fatal("a second refusal would be answered too")
+	}
+}
+
+func TestStopRingingSendsPeerStateForPeople(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	eng.c.wa = whatsmeow.NewClient(&store.Device{}, waLog.Noop)
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+	if err := call.StopRinging(context.Background(), "333333333333333:4@lid"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || sent[0].GetChildren()[0].Tag != "peer_state" {
+		t.Fatalf("sent %v, want one peer_state", sent)
+	}
+	user := sent[0].GetChildren()[0].GetChildren()[0]
+	if want := types.NewJID("333333333333333", types.HiddenUserServer); user.Attrs["jid"] != want || user.Attrs["state"] != "cancel_offer" {
+		t.Fatalf("user = %v, want %s in state cancel_offer", user.Attrs, want)
 	}
 }

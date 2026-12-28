@@ -306,13 +306,13 @@ func rosterParticipant(update *groupCallUpdate, target types.JID) (groupCallPart
 }
 
 // StopRinging stops ringing someone who was invited to this group call and
-// has not answered yet (WA's cancel_offer).
+// has not answered yet.
 func (c *Call) StopRinging(ctx context.Context, user string) error {
 	return c.eng.stopRinging(ctx, c.id, user)
 }
 
 func (e *engine) stopRinging(ctx context.Context, callID, user string) error {
-	// Source of truth: wasm serialize_cancel_offer (func 14089, group_call.cc).
+	// Source of truth: WA Web VoIP wasm xITnYFuHrtk make_and_send_cancel_offer_for_participants (func 13599, call_signaling_sender.cc): cancel_offer for bots, peer_state for everyone else.
 	if err := e.requireRawCallAdapter(); err != nil {
 		return err
 	}
@@ -324,11 +324,12 @@ func (e *engine) stopRinging(ctx context.Context, callID, user string) error {
 	if err != nil {
 		return err
 	}
-	node := signaling.BuildCancelOffer(callID, creator, []types.JID{targetLID.ToNonAD()}, e.nextCallNodeID())
+	target := targetLID.ToNonAD()
+	node := signaling.BuildPeerState(callID, creator, target, "cancel_offer", time.Now(), e.nextCallNodeID())
 	if err := e.transmitCallNode(ctx, node); err != nil {
-		e.c.log.Warn().Err(err).Str("call_id", callID).Msg("send cancel_offer failed")
+		e.c.log.Warn().Err(err).Str("call_id", callID).Msg("send stop ringing failed")
 		return fmt.Errorf("meowcaller: stop ringing: %w", err)
 	}
-	e.c.log.Info().Str("call_id", callID).Msg("sent cancel_offer")
+	e.c.log.Info().Str("call_id", callID).Stringer("target", target).Msg("stopped ringing")
 	return nil
 }

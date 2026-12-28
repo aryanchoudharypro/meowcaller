@@ -2,6 +2,7 @@ package signaling
 
 import (
 	"testing"
+	"time"
 
 	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types"
@@ -47,6 +48,23 @@ func TestBuildDurationLeavesOutZeroDurations(t *testing.T) {
 	d = n.GetChildren()[0]
 	if d.Attrs["audio_duration"] != "40000" || d.Attrs["video_duration"] != "12000" {
 		t.Fatalf("durations = %v, want 40000 and 12000", d.Attrs)
+	}
+}
+
+func TestBuildPeerState(t *testing.T) {
+	creator := types.NewJID("1", types.HiddenUserServer)
+	user := types.NewJID("2", types.HiddenUserServer)
+	n := BuildPeerState("C1", creator, user, "cancel_offer", time.UnixMilli(1798469148997), "r1")
+	if n.Attrs["to"] != types.NewJID("C1", "call") || n.Attrs["id"] != "r1" {
+		t.Fatalf("envelope = %v", n.Attrs)
+	}
+	c := n.GetChildren()[0]
+	if c.Tag != "peer_state" || c.Attrs["call-id"] != "C1" || c.Attrs["call-creator"] != creator || c.Attrs["t"] != "1798469148997" {
+		t.Fatalf("unexpected %v", c)
+	}
+	users := c.GetChildren()
+	if len(users) != 1 || users[0].Tag != "user" || users[0].Attrs["state"] != "cancel_offer" || users[0].Attrs["jid"] != user {
+		t.Fatalf("users = %v", users)
 	}
 }
 

@@ -7,6 +7,12 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine, signaling — adding people to a call — `implemented`
+
+- `Call.StopRinging` sends `<peer_state t><user state="cancel_offer" jid/></peer_state>` for a person, as WA Web does (wasm `xITnYFuHrtk` func 13599, 12363). `<cancel_offer>` is for bots only: naming a person in it made the server drop the connection with a 503 each time, and they kept ringing.
+- The invitation that turns a 1:1 call into a group call names the device that answered. An accept carries no capability, so the last device to preaccept was named instead, and the server built the group with, say, the phone while the call was on a computer.
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine — offers a callee device can't decrypt — `implemented`
 
 - The offer is sent again, sealed afresh, to a device that rejects it with reason "enc", also when media already runs. Media starts on the offer's ack, before any reject can come, so the "already answered" check by call phase skipped every retry and the call could not reach that person until they called first. Now only an accept or the end of the call stops it.

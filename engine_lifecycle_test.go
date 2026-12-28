@@ -662,6 +662,52 @@ func TestLatePreacceptKeepsAnsweringDevice(t *testing.T) {
 	}
 }
 
+func TestAnsweringDeviceIsInvitedWithoutCapabilityInAccept(t *testing.T) {
+	web := types.JID{User: "222222222222222", Device: 31, Server: types.HiddenUserServer}
+	phone := types.JID{User: "222222222222222", Server: types.HiddenUserServer}
+	other := types.JID{User: "222222222222222", Device: 29, Server: types.HiddenUserServer}
+	preaccept := func(eng *engine, from types.JID, capability byte) {
+		eng.onPreAccept(&events.CallPreAccept{
+			BasicCallMeta: types.BasicCallMeta{CallID: "CID", From: from},
+			Data: &waBinary.Node{Tag: "preaccept", Content: []waBinary.Node{{
+				Tag: "capability", Attrs: waBinary.Attrs{"ver": "1"}, Content: []byte{1, capability},
+			}}},
+		})
+	}
+	accept := func(eng *engine, from types.JID) {
+		eng.onAccept(&events.CallAccept{
+			BasicCallMeta: types.BasicCallMeta{CallID: "CID", From: from},
+			Data:          &waBinary.Node{Tag: "accept", Content: []waBinary.Node{{Tag: "audio"}, {Tag: "net"}}},
+		})
+	}
+
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	preaccept(eng, web, 31)
+	preaccept(eng, phone, 0)
+	accept(eng, web)
+	if got := m.invitePeerDevice; got.JID != web || len(got.Capability) != 2 || got.Capability[1] != 31 {
+		t.Fatalf("invite peer device = %+v, want %s with its own capability", got, web)
+	}
+	preaccept(eng, phone, 0)
+	if got := m.invitePeerDevice.JID; got != web {
+		t.Fatalf("invite peer device after a late preaccept = %s, want %s", got, web)
+	}
+
+	// The answering device's own preaccept can come after its accept.
+	eng, call = testEngineWithOutgoingCall()
+	m = eng.calls[call.ID()]
+	preaccept(eng, phone, 0)
+	accept(eng, other)
+	if got := m.invitePeerDevice.JID; !got.IsEmpty() {
+		t.Fatalf("invite peer device = %s, want none while the answering one is unknown", got)
+	}
+	preaccept(eng, other, 29)
+	if got := m.invitePeerDevice.JID; got != other {
+		t.Fatalf("invite peer device = %s, want %s", got, other)
+	}
+}
+
 func TestLaterAcceptFromAnotherDeviceIsIgnored(t *testing.T) {
 	eng, call := testEngineWithOutgoingCall()
 	m := eng.calls[call.ID()]

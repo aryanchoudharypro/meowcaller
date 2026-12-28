@@ -211,6 +211,9 @@ type engineCall struct {
 	heartbeatCancel  context.CancelFunc
 	inviteSelfDevice groupCallDevice
 	invitePeerDevice groupCallDevice
+	// peerDevices holds what each ringing callee device said it can do, since
+	// the accept that follows carries no capability.
+	peerDevices map[types.JID]groupCallDevice
 	// participantMuted is each group participant's last mute_v2 state, by user;
 	// muteAskedAt is when we last asked that user to mute, cleared by their
 	// next mute_v2 (WA's participant is_muted and mute_requested).
@@ -1511,11 +1514,17 @@ func (e *engine) onPreAccept(ev *events.CallPreAccept) {
 	// device: that device is what we list for the peer when we add someone,
 	// and the server builds the group roster from it.
 	e.mu.Lock()
-	if current := e.calls[ev.CallID]; current != nil && !current.sentCallerTransport {
+	if current := e.calls[ev.CallID]; current != nil {
 		if device, ok := inviteDeviceCapability(ev.From, ev.Data); ok {
-			current.invitePeerDevice = device
+			if current.peerDevices == nil {
+				current.peerDevices = make(map[types.JID]groupCallDevice)
+			}
+			current.peerDevices[ev.From] = device
+			if !current.sentCallerTransport || ev.From == current.from {
+				current.invitePeerDevice = device
+			}
 		}
-		if current.call != nil {
+		if current.call != nil && !current.sentCallerTransport {
 			current.call.setPeerPlatform(ev.RemotePlatform)
 		}
 	}
@@ -1577,6 +1586,10 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 		}
 		if device, ok := inviteDeviceCapability(ev.From, ev.Data); ok {
 			current.invitePeerDevice = device
+		} else if !ev.From.IsEmpty() {
+			// Unknown stays empty: an invite naming a device that isn't in the
+			// call makes the server put the wrong one in the group roster.
+			current.invitePeerDevice = current.peerDevices[ev.From]
 		}
 		e.applyVoipSettingsCodec(current, ev.Data, ev.CallID)
 		if !ev.From.IsEmpty() {
