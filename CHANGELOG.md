@@ -7,6 +7,13 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — ongoing calls and network health — `implemented`
+
+- A group call we leave stays in `JoinableCalls` while others are in it. The roster the server sends right after we leave carries no `joinable="1"`, and we took that for the end of the call. A call placed 1:1 that grew into a group call never got listed at all: its `joinable="1"` is on the offer, or on the `<relay>` of the offer's ack.
+- `JoinableCall.Others` lists who is in the call; coming back to a call we started has one of them as `Peer`, not ourselves.
+- `OnNetworkHealth` goes by the relay pings alone, with the server's packed `net_health_*` limits and minimum times, as WA's engine does (wasm `xITnYFuHrtk` func 11468, 11678, 14087). Loss the others report in our audio no longer makes our own connection "poor": in one live call it did four times over a link with 6 ms round trips and no lost pings.
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine — group call cameras — `implemented`
 
 - Turning a camera on in a group call that is already a video call sends `<video state="1">`. We sent the upgrade request (state 3) each time, which the server refuses with a 403 once the call is a video call (six times in one live call on 2026-12-28).

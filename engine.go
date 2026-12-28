@@ -94,11 +94,15 @@ type engine struct {
 // which can arrive separately), the media goroutine cancel handle, and the deferred
 // accept bookkeeping.
 type engineCall struct {
-	call    *Call
-	callKey []byte
-	relay   *relayData
-	selfLID string
-	peerLID string
+	// joinable: the server said latecomers may join. It says so once, on the
+	// offer or on the <relay> of the answer to ours, also for a 1:1 call, which
+	// can grow into a group call later.
+	joinable bool
+	call     *Call
+	callKey  []byte
+	relay    *relayData
+	selfLID  string
+	peerLID  string
 
 	creator types.JID // call-creator JID (for accept/relaylatency)
 	from    types.JID // the <call> "from" — where stanzas are addressed
@@ -1042,6 +1046,7 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 	m.from = ev.From
 	m.direction = CallDirectionIncoming
 	m.offerMetadata = findChild(ev.Data, "metadata") != nil
+	m.joinable = m.joinable || ev.Data.AttrGetter().OptionalString("joinable") == "1"
 	// A <video> child marks a call that starts with both video directions enabled.
 	isVideo := signaling.OfferHasVideo(ev.Data)
 	m.setLocalVideo(isVideo)
@@ -1412,6 +1417,7 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 		e.mu.Unlock()
 		return
 	}
+	m.joinable = m.joinable || r.AttrGetter().OptionalString("joinable") == "1"
 	rd.edgerayDTLSActive = m.edgerayDTLSActive
 	m.relay = rd
 	if !rd.peerJID.IsEmpty() {
@@ -1857,6 +1863,10 @@ func (e *engine) applyVoipSettingsCodec(m *engineCall, node *waBinary.Node, call
 				m.call.netHealthSamples.Store(int32(vs.NetHealthSamples))
 				m.call.netHealthMaxBanners.Store(int32(vs.NetHealthMaxBanners))
 				m.call.netHealthMaxSounds.Store(int32(vs.NetHealthMaxSounds))
+				if l := vs.NetHealthLimits; len(l) == 5 {
+					limits := unpackNetHealthLimits(l[0], l[1], l[2], l[3], l[4])
+					m.call.netHealthLimits.Store(&limits)
+				}
 				m.call.relayUnresponsiveMs.Store(int32(vs.RelayUnresponsiveMs))
 				m.call.relayResetMs.Store(int32(vs.RelayUnresponsiveResetMs))
 				m.call.pliFreezeMs.Store(int32(vs.PLIFreezeMs))

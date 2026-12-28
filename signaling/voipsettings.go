@@ -66,6 +66,10 @@ type VoipSettings struct {
 	NetHealthSamples    int
 	NetHealthMaxBanners int
 	NetHealthMaxSounds  int
+	// NetHealthLimits are options.net_health_max_ping_latency_1/2_packed,
+	// net_health_max_ping_loss_1/2_packed and net_health_stay_time_ms_packed,
+	// in that order; nil unless all five are there.
+	NetHealthLimits []uint32
 	// DisableP2P mirrors options.disable_p2p and EnableWebP2P
 	// options.enable_web_p2p (the wasm's apply_callee_voip_params); together
 	// with Protect IP they gate the direct path.
@@ -204,6 +208,11 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 			NetHealthSamples       flexString  `json:"net_health_ping_loss_sample_size"`
 			NetHealthMaxBanners    flexString  `json:"net_health_max_sent_banner"`
 			NetHealthMaxSounds     flexString  `json:"net_health_max_sound_alert_audio"`
+			NetHealthLatency1      flexString  `json:"net_health_max_ping_latency_1_packed"`
+			NetHealthLatency2      flexString  `json:"net_health_max_ping_latency_2_packed"`
+			NetHealthLoss1         flexString  `json:"net_health_max_ping_loss_1_packed"`
+			NetHealthLoss2         flexString  `json:"net_health_max_ping_loss_2_packed"`
+			NetHealthStay          flexString  `json:"net_health_stay_time_ms_packed"`
 			DisableP2P             flexString  `json:"disable_p2p"`
 			EnableWebP2P           flexString  `json:"enable_web_p2p"`
 			CallerTimeout          flexString  `json:"caller_timeout"`
@@ -235,27 +244,29 @@ func ParseVoipSettings(raw []byte, log ...zerolog.Logger) (*VoipSettings, error)
 		return nil, fmt.Errorf("signaling: parse voip_settings: %w", err)
 	}
 	vs := &VoipSettings{
-		UseMlowCodecV1:           settingIsOn(string(doc.Encode.UseMlowCodecV1)),
-		FrameMs:                  atoiOrZero(string(doc.Encode.FrameMs)),
-		TargetBitrate:            atoiOrZero(string(doc.RC.TargetBitrate)),
-		Present:                  true,
-		SamplingRateOverrides:    settingIsOn(string(doc.Options.SamplingRateOverrides)),
-		DriverSamplingRateMax:    atoiOrZero(string(doc.AudioInit.DriverSamplingRateMax)),
-		ConfBridgeSamplingRate:   atoiOrZero(string(doc.ConfBridge.SamplingRate)),
-		EncodeSamplingRate:       atoiOrZero(string(doc.Encode.SamplingRate)),
-		ForceSWB:                 settingIsOn(string(doc.AudioDev.ForceSWB)),
-		Enable48kHzRTPClock:      settingIsOn(string(doc.Options.Enable48kHzRTPClock)),
-		OpusMaxBandwidth:         atoiOrZero(string(doc.Encode.OpusMaxBandwidth)),
-		DTX:                      settingIsOn(string(doc.RC.DTX)),
-		DTXStartMs:               atoiOrZero(string(doc.Options.DTXStartMs)),
-		MaxAudioResends:          atoiOrZero(string(doc.Options.MaxAudioResends)),
-		ABTestBuckets:            string(doc.Test.BucketIDList),
-		VideoTxnSend:             settingIsOn(string(doc.Options.VideoTxnSend)),
-		VideoTxnEnforce:          settingIsOn(string(doc.Options.VideoTxnEnforce)),
-		NetHealthOff:             doc.Options.NetHealthMonitor != nil && !settingIsOn(string(*doc.Options.NetHealthMonitor)),
-		NetHealthSamples:         atoiOrZero(string(doc.Options.NetHealthSamples)),
-		NetHealthMaxBanners:      atoiOrZero(string(doc.Options.NetHealthMaxBanners)),
-		NetHealthMaxSounds:       atoiOrZero(string(doc.Options.NetHealthMaxSounds)),
+		UseMlowCodecV1:         settingIsOn(string(doc.Encode.UseMlowCodecV1)),
+		FrameMs:                atoiOrZero(string(doc.Encode.FrameMs)),
+		TargetBitrate:          atoiOrZero(string(doc.RC.TargetBitrate)),
+		Present:                true,
+		SamplingRateOverrides:  settingIsOn(string(doc.Options.SamplingRateOverrides)),
+		DriverSamplingRateMax:  atoiOrZero(string(doc.AudioInit.DriverSamplingRateMax)),
+		ConfBridgeSamplingRate: atoiOrZero(string(doc.ConfBridge.SamplingRate)),
+		EncodeSamplingRate:     atoiOrZero(string(doc.Encode.SamplingRate)),
+		ForceSWB:               settingIsOn(string(doc.AudioDev.ForceSWB)),
+		Enable48kHzRTPClock:    settingIsOn(string(doc.Options.Enable48kHzRTPClock)),
+		OpusMaxBandwidth:       atoiOrZero(string(doc.Encode.OpusMaxBandwidth)),
+		DTX:                    settingIsOn(string(doc.RC.DTX)),
+		DTXStartMs:             atoiOrZero(string(doc.Options.DTXStartMs)),
+		MaxAudioResends:        atoiOrZero(string(doc.Options.MaxAudioResends)),
+		ABTestBuckets:          string(doc.Test.BucketIDList),
+		VideoTxnSend:           settingIsOn(string(doc.Options.VideoTxnSend)),
+		VideoTxnEnforce:        settingIsOn(string(doc.Options.VideoTxnEnforce)),
+		NetHealthOff:           doc.Options.NetHealthMonitor != nil && !settingIsOn(string(*doc.Options.NetHealthMonitor)),
+		NetHealthSamples:       atoiOrZero(string(doc.Options.NetHealthSamples)),
+		NetHealthMaxBanners:    atoiOrZero(string(doc.Options.NetHealthMaxBanners)),
+		NetHealthMaxSounds:     atoiOrZero(string(doc.Options.NetHealthMaxSounds)),
+		NetHealthLimits: packedSettings(doc.Options.NetHealthLatency1, doc.Options.NetHealthLatency2,
+			doc.Options.NetHealthLoss1, doc.Options.NetHealthLoss2, doc.Options.NetHealthStay),
 		DisableP2P:               settingIsOn(string(doc.Options.DisableP2P)),
 		EnableWebP2P:             settingIsOn(string(doc.Options.EnableWebP2P)),
 		CallerTimeout:            atoiOrZero(string(doc.Options.CallerTimeout)),
@@ -343,4 +354,18 @@ func HighQualityAudioSettings(raw []byte) []string {
 	}
 	sort.Strings(found)
 	return found
+}
+
+// packedSettings reads settings that only make sense together; nil when one of
+// them is missing or no number.
+func packedSettings(values ...flexString) []uint32 {
+	numbers := make([]uint32, 0, len(values))
+	for _, value := range values {
+		number, err := strconv.ParseUint(string(value), 10, 32)
+		if err != nil {
+			return nil
+		}
+		numbers = append(numbers, uint32(number))
+	}
+	return numbers
 }

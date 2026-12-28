@@ -40,6 +40,9 @@ type JoinableCall struct {
 	VoiceChat bool
 	// Phash is the voice chat's member hash; empty for a group call.
 	Phash string
+	// Others is who else was in the call when it was last seen. A call with no
+	// group is known by them.
+	Others []types.JID
 }
 
 // JoinableCalls lists the group calls this account can join right now.
@@ -114,13 +117,19 @@ func (e *engine) joinOngoingCall(ctx context.Context, callID string, video bool)
 		e.mu.Unlock()
 		return nil, fmt.Errorf("meowcaller: already in call %s", callID)
 	}
-	call := &Call{eng: e, id: callID, peer: joinable.Creator, phase: CallPhaseConnecting}
+	// Coming back to a call we started: the peer is someone else in it.
+	peer := joinable.Creator
+	if e.isOwnUser(peer) && len(joinable.Others) > 0 {
+		peer = joinable.Others[0]
+	}
+	call := &Call{eng: e, id: callID, peer: peer, phase: CallPhaseConnecting}
 	m := e.entry(callID)
 	m.call = call
 	m.group = true
 	m.selfLID = e.c.wa.Store.GetLID().String()
-	m.peerLID = joinable.Creator.String()
+	m.peerLID = peer.String()
 	m.creator = joinable.Creator
+	m.joinable = true
 	m.from = types.NewJID(callID, "call")
 	m.direction = CallDirectionIncoming
 	m.setLocalVideo(video)
@@ -268,7 +277,8 @@ func (e *engine) onLobbyQueryAck(ack *waBinary.Node, id string) bool {
 		e.c.log.Debug().Err(err).Str("call_id", callID).Bool("has_group_info", has).Msg("lobby query answered without a roster")
 		return true
 	}
-	connected := connectedOthers(groupCallUpdateFromSignaling(*update), e.c.wa.Store.GetLID().String())
+	roster, self := groupCallUpdateFromSignaling(*update), e.c.wa.Store.GetLID().String()
+	connected := connectedOthers(roster, self)
 	if connected == 0 {
 		e.forgetJoinable(callID, "lobby_query_empty")
 		return true
@@ -280,6 +290,7 @@ func (e *engine) onLobbyQueryAck(ack *waBinary.Node, id string) bool {
 		return true
 	}
 	joinable.Connected = connected
+	joinable.Others = connectedOtherJIDs(roster, self)
 	joinable.Seen = time.Now()
 	e.joinable[callID] = joinable
 	notify, list := e.onJoinable, e.joinableListLocked(time.Now())
@@ -345,7 +356,7 @@ const CallEndJoinFailed = "join_failed"
 // while others stayed. Caller holds e.mu.
 func (e *engine) noteJoinableLocked(callID string, m *engineCall, phase CallPhase, reason string, now time.Time) bool {
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
-	if m == nil || !m.group || m.link || m.groupUpdate == nil || !(m.groupUpdate.Joinable || m.voiceChat) || m.creator.IsEmpty() {
+	if m == nil || !m.group || m.link || m.groupUpdate == nil || !(m.joinable || m.groupUpdate.Joinable || m.voiceChat) || m.creator.IsEmpty() {
 		return false
 	}
 	switch reason {
@@ -364,7 +375,7 @@ func (e *engine) noteJoinableLocked(callID string, m *engineCall, phase CallPhas
 	e.joinable[callID] = JoinableCall{
 		CallID: callID, Creator: m.creator, GroupJID: m.groupUpdate.GroupJID,
 		Video: m.groupUpdate.Media == "video" || m.remoteVideo, Connected: connected, Seen: now,
-		VoiceChat: m.voiceChat, Phash: m.phash,
+		VoiceChat: m.voiceChat, Phash: m.phash, Others: connectedOtherJIDs(*m.groupUpdate, m.selfLID),
 	}
 	return true
 }
@@ -411,7 +422,7 @@ func (e *engine) noteOfflineJoinable(ev *events.CallOffer, update groupCallUpdat
 	e.joinable[ev.CallID] = JoinableCall{
 		CallID: ev.CallID, Creator: creator, GroupJID: groupJID,
 		Video: update.Media == "video" || ev.Video, Connected: connected, Seen: seen,
-		VoiceChat: voiceChat,
+		VoiceChat: voiceChat, Others: connectedOtherJIDs(update, e.c.wa.Store.GetLID().String()),
 	}
 	if voiceChat {
 		joinableCall := e.joinable[ev.CallID]
@@ -458,12 +469,15 @@ func (e *engine) onJoinableGroupUpdate(update groupCallUpdate) bool {
 		return false
 	}
 	connected := connectedOthers(update, self)
-	if connected == 0 || !update.Joinable {
+	// These rosters don't say joinable="1" even while the call is: the server
+	// sends one right after we leave, and only an empty call is over.
+	if connected == 0 {
 		e.mu.Unlock()
 		e.forgetJoinable(update.CallID, "empty_roster")
 		return true
 	}
 	joinable.Connected = connected
+	joinable.Others = connectedOtherJIDs(update, self)
 	joinable.Seen = time.Now()
 	if update.Media == "video" {
 		joinable.Video = true
@@ -519,15 +533,20 @@ func (e *engine) joinableListLocked(now time.Time) []JoinableCall {
 
 // connectedOthers counts the connected participants in update other than us.
 func connectedOthers(update groupCallUpdate, selfLID string) int {
+	return len(connectedOtherJIDs(update, selfLID))
+}
+
+// connectedOtherJIDs lists the connected participants in update other than us.
+func connectedOtherJIDs(update groupCallUpdate, selfLID string) []types.JID {
 	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
 	self, _ := types.ParseJID(selfLID)
-	n := 0
+	var others []types.JID
 	for _, p := range update.Participants {
 		if p.State == "connected" && p.JID.User != self.User {
-			n++
+			others = append(others, p.JID.ToNonAD())
 		}
 	}
-	return n
+	return others
 }
 
 // terminateIsJoinable reads a raw terminate's joinable flag, which marks a

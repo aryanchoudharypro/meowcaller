@@ -1032,6 +1032,9 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	if call != nil {
 		health = newNetHealthMonitor(int(call.netHealthSamples.Load()), int(call.netHealthMaxBanners.Load()),
 			int(call.netHealthMaxSounds.Load()))
+		if limits := call.netHealthLimits.Load(); limits != nil {
+			health.limits = *limits
+		}
 	}
 	go func() {
 		t := time.NewTicker(time.Second)

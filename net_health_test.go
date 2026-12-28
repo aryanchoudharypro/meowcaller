@@ -98,3 +98,41 @@ func TestNetworkHealthIgnoresPingsNoRelayAnswers(t *testing.T) {
 		}
 	}
 }
+
+// Live call 26A57989 of 2026-12-28: "Poor connection. Your internet is
+// unstable." four times in two minutes, with 5 to 7 ms to the relay and no ping
+// lost, because someone else reported 20 to 25% of our audio missing.
+func TestNetworkHealthIgnoresLossOthersReport(t *testing.T) {
+	m := newNetHealthMonitor(12, 0, 0)
+	start := time.Unix(1000, 0)
+	for s := 0; s < 60; s++ {
+		at := start.Add(time.Duration(s) * time.Second)
+		pingSecond(m, at, s, true, 6*time.Millisecond)
+		if h, ok := m.evaluate(at, 25, false); ok {
+			t.Fatalf("reported %+v on a perfect link", h)
+		}
+	}
+}
+
+func TestNetworkHealthUsesTheServersLimits(t *testing.T) {
+	limits := defaultNetHealthLimits()
+	if limits.rtt1 != 448*time.Millisecond || limits.rtt2 != 1248*time.Millisecond || limits.loss1 != 0 ||
+		limits.loss2 != 65.0/256 || limits.stayPoor != 8192*time.Millisecond || limits.stayOK != 2048*time.Millisecond {
+		t.Fatalf("unpacked %+v", limits)
+	}
+	for _, c := range []struct {
+		loss int
+		rtt  time.Duration
+		want NetworkQuality
+	}{
+		{0, 400 * time.Millisecond, NetworkGood},
+		{25, 1200 * time.Millisecond, NetworkGood},
+		{26, 50 * time.Millisecond, NetworkPoor},
+		{0, 1300 * time.Millisecond, NetworkPoor},
+		{58, 50 * time.Millisecond, NetworkVeryPoor},
+	} {
+		if got, _ := judgeNetwork(NetworkHealth{PingLossPercent: c.loss, RoundTrip: c.rtt}, limits, false); got != c.want {
+			t.Errorf("%d%% lost, %v: %v, want %v", c.loss, c.rtt, got, c.want)
+		}
+	}
+}

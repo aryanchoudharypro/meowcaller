@@ -90,6 +90,7 @@ type Call struct {
 	netHealthSamples         atomic.Int32
 	netHealthMaxBanners      atomic.Int32
 	netHealthMaxSounds       atomic.Int32
+	netHealthLimits          atomic.Pointer[netHealthLimits]
 	videoSink                VideoSink
 	onVideoState             func(VideoState)
 	onVideoKeyframeRequest   func()

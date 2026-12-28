@@ -346,3 +346,53 @@ func TestOngoingCallReminderReachesTheApp(t *testing.T) {
 		t.Fatalf("time = %v, want %v", got[0].Time, want)
 	}
 }
+
+// Live call 26A57989 of 2026-12-28: placed 1:1, grown to three people, left by
+// us while the other two stayed. It never came up as an ongoing call.
+func TestLeavingAGrownCallKeepsItJoinable(t *testing.T) {
+	eng, call, _ := testEngineWithGroupInvite("GCALL")
+	self := types.NewJID("111", types.HiddenUserServer)
+	m := eng.calls["GCALL"]
+	m.selfLID, m.creator, m.direction = self.String(), self, CallDirectionOutgoing
+	m.groupUpdate.Joinable, m.groupUpdate.GroupJID = false, types.EmptyJID
+	m.groupUpdate.Participants = append(m.groupUpdate.Participants, groupCallParticipant{JID: self, State: "connected"})
+	call.setPhase(CallPhaseActive)
+	// The answer to our 1:1 offer.
+	eng.onRelay("GCALL", &waBinary.Node{Tag: "ack", Content: []waBinary.Node{{
+		Tag: "relay", Attrs: waBinary.Attrs{"joinable": "1"},
+	}}})
+	if err := call.Hangup(); err != nil {
+		t.Fatal(err)
+	}
+	if got := eng.c.JoinableCalls(); len(got) != 1 || got[0].Connected != 2 || len(got[0].Others) != 2 {
+		t.Fatalf("after leaving: %+v, want the call with the two who stayed", got)
+	}
+	// What the server sends 0.3 s later: us as invited, and no joinable="1".
+	stayed := groupCallUpdate{CallID: "GCALL", TransactionID: 15, Participants: []groupCallParticipant{
+		{JID: self, State: "invited"}, {JID: peerJID(), State: "connected"},
+	}}
+	if !eng.onJoinableGroupUpdate(stayed) {
+		t.Fatal("the roster after leaving wasn't consumed")
+	}
+	if got := eng.c.JoinableCalls(); len(got) != 1 || got[0].Connected != 1 {
+		t.Fatalf("after the server's roster: %+v, want the call still listed", got)
+	}
+
+	joined, err := eng.c.JoinOngoingCall(context.Background(), "GCALL", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if joined.Peer().User != peerJID().User && eng.isOwnUser(joined.Peer()) {
+		t.Fatalf("back in our own call with %s as the peer", joined.Peer())
+	}
+	// Leaving once more lists it once more.
+	m = eng.calls["GCALL"]
+	m.groupUpdate = &stayed
+	joined.setPhase(CallPhaseActive)
+	if err := joined.Hangup(); err != nil {
+		t.Fatal(err)
+	}
+	if got := eng.c.JoinableCalls(); len(got) != 1 {
+		t.Fatalf("after leaving again: %+v", got)
+	}
+}

@@ -30,7 +30,8 @@ func (q NetworkQuality) String() string {
 // NetworkHealth is a change in how well the call's network carries it, judged
 // like WhatsApp's network health monitor: from the relay's answers to our
 // once-a-second pings (lost pings and their round trip) and from the audio
-// lost on the way in and out.
+// lost on the way in. The loss others report in our audio is carried along
+// but never decides: it can just as well be their own downlink.
 type NetworkHealth struct {
 	Quality NetworkQuality
 	// PeerSide is set when our own link is fine but the other person's audio
@@ -65,14 +66,53 @@ const (
 	netHealthPings = 16
 	// A ping not answered this long after it was sent counts as lost.
 	netHealthPongWait = 1500 * time.Millisecond
-	// Ticks a new verdict has to hold before it is reported: worse quickly,
-	// better only once it stays better.
-	netHealthWorseTicks  = 3
-	netHealthBetterTicks = 6
-	defaultPingSamples   = 12
-	defaultMaxBanners    = 4
-	defaultMaxSounds     = 1
+	// Ticks inbound loss has to last before the peer's connection is called
+	// poor; one bad report is no verdict.
+	netHealthPeerTicks = 3
+	defaultPingSamples = 12
+	defaultMaxBanners  = 4
+	defaultMaxSounds   = 1
 )
+
+// netHealthLimits are what the relay pings may show at most for a connection
+// that isn't poor, and how long a verdict stands at least.
+type netHealthLimits struct {
+	// A connection is not poor when either pair holds.
+	loss1, loss2     float64 // share of pings lost
+	rtt1, rtt2       time.Duration
+	stayPoor, stayOK time.Duration
+}
+
+// The values WhatsApp's servers send (2026-12-28), for a call without them.
+const (
+	defaultHealthLatency1 = 13112
+	defaultHealthLatency2 = 156
+	defaultHealthLoss1    = 0
+	defaultHealthLoss2    = 65
+	defaultHealthStay     = 68223041
+)
+
+// unpackNetHealthLimits reads options.net_health_max_ping_latency_1/2_packed,
+// net_health_max_ping_loss_1/2_packed and net_health_stay_time_ms_packed. Each
+// of the first four holds the limit for an average connection in its low byte
+// and the one for a good connection above it. We only tell poor from not poor,
+// so average is the one that counts.
+func unpackNetHealthLimits(latency1, latency2, loss1, loss2, stay uint32) netHealthLimits {
+	// Source of truth: WA Web VoIP wasm xITnYFuHrtk func 14087 (latency byte * 8 ms, loss byte / 256, stay 6 bits * 512 ms per status: measuring, no network, poor, average, good)
+	latency := func(packed uint32) time.Duration { return time.Duration(packed&0xff) * 8 * time.Millisecond }
+	loss := func(packed uint32) float64 { return float64(packed&0xff) / 256 }
+	stayFor := func(status int) time.Duration {
+		return time.Duration(stay>>(6*status)&0x3f) * 512 * time.Millisecond
+	}
+	return netHealthLimits{
+		loss1: loss(loss1), loss2: loss(loss2), rtt1: latency(latency1), rtt2: latency(latency2),
+		stayPoor: stayFor(2), stayOK: stayFor(4),
+	}
+}
+
+func defaultNetHealthLimits() netHealthLimits {
+	return unpackNetHealthLimits(defaultHealthLatency1, defaultHealthLatency2, defaultHealthLoss1, defaultHealthLoss2, defaultHealthStay)
+}
 
 // netHealthMonitor follows one call's network health. The keepalive loop
 // feeds it pings and evaluates once a second; the receive loop feeds pongs.
@@ -82,10 +122,10 @@ type netHealthMonitor struct {
 	next    int
 	inbound int // smoothed inbound audio loss, percent
 
+	limits     netHealthLimits
 	reported   NetworkQuality
-	candidate  NetworkQuality
-	candPeer   bool
-	held       int
+	since      time.Time // when reported last changed
+	peerTicks  int
 	banners    int
 	sounds     int
 	maxBanners int
@@ -114,7 +154,7 @@ func newNetHealthMonitor(samples, maxBanners, maxSounds int) *netHealthMonitor {
 	if maxSounds <= 0 {
 		maxSounds = defaultMaxSounds
 	}
-	return &netHealthMonitor{samples: samples, maxBanners: maxBanners, maxSounds: maxSounds}
+	return &netHealthMonitor{samples: samples, maxBanners: maxBanners, maxSounds: maxSounds, limits: defaultNetHealthLimits()}
 }
 
 func (m *netHealthMonitor) pingSent(tx [12]byte, now time.Time) {
@@ -185,17 +225,22 @@ func (m *netHealthMonitor) evaluate(now time.Time, peerReportedLoss int, oneToOn
 	if answered > 0 {
 		health.RoundTrip = rttSum / time.Duration(answered)
 	}
-	quality, peerSide := judgeNetwork(health, oneToOne)
-
-	if quality != m.candidate || peerSide != m.candPeer {
-		m.candidate, m.candPeer, m.held = quality, peerSide, 0
+	quality, peerSide := judgeNetwork(health, m.limits, oneToOne)
+	if peerSide {
+		if m.peerTicks++; m.peerTicks < netHealthPeerTicks {
+			return health, false
+		}
+	} else {
+		m.peerTicks = 0
 	}
-	m.held++
-	need := netHealthWorseTicks
-	if quality < m.reported {
-		need = netHealthBetterTicks
+	if m.since.IsZero() {
+		m.since = now
 	}
-	if quality == m.reported || m.held < need {
+	stay := m.limits.stayOK
+	if m.reported != NetworkGood {
+		stay = m.limits.stayPoor
+	}
+	if quality == m.reported || now.Sub(m.since) < stay {
 		return health, false
 	}
 	if quality != NetworkGood && m.reported == NetworkGood {
@@ -208,7 +253,7 @@ func (m *netHealthMonitor) evaluate(now time.Time, peerReportedLoss int, oneToOn
 			health.SoundAlert = true
 		}
 	}
-	m.reported = quality
+	m.reported, m.since = quality, now
 	health.Quality, health.PeerSide = quality, peerSide
 	return health, true
 }
@@ -216,18 +261,20 @@ func (m *netHealthMonitor) evaluate(now time.Time, peerReportedLoss int, oneToOn
 // judgeNetwork turns one second's measurements into a verdict. Our pings to
 // the relay measure our own link; audio lost on the way in while they are
 // fine points at the other person's.
-func judgeNetwork(h NetworkHealth, oneToOne bool) (NetworkQuality, bool) {
-	// ASSUMPTION: thresholds are ours; WA's packed net_health_max_ping_* values were not decoded.
-	ours := NetworkGood
-	switch {
-	case h.PingLossPercent >= 50 || h.RoundTrip >= time.Second:
-		ours = NetworkVeryPoor
-	case h.PingLossPercent >= 20 || h.RoundTrip >= 500*time.Millisecond || h.PeerReportedLossPercent >= 20:
-		ours = NetworkPoor
+func judgeNetwork(h NetworkHealth, limits netHealthLimits, oneToOne bool) (NetworkQuality, bool) {
+	// Source of truth: WA Web VoIP wasm xITnYFuHrtk func 11468 (wa_tp_network_health.cc): only the elected relay's ping loss and round trip decide, and either pair of limits is enough.
+	loss := float64(h.PingLossPercent) / 100
+	if !(loss <= limits.loss1 && h.RoundTrip <= limits.rtt1) && !(loss <= limits.loss2 && h.RoundTrip <= limits.rtt2) {
+		// ASSUMPTION: WA has no "very poor"; it is ours for a poor connection that loses half its pings.
+		if h.PingLossPercent >= 50 {
+			return NetworkVeryPoor, false
+		}
+		return NetworkPoor, false
 	}
-	if ours != NetworkGood || !oneToOne {
-		return ours, false
+	if !oneToOne {
+		return NetworkGood, false
 	}
+	// ASSUMPTION: WA learns this from the peer, who sends its own verdict; these thresholds are ours.
 	switch {
 	case h.InboundLossPercent >= 35:
 		return NetworkVeryPoor, true
