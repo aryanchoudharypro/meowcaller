@@ -553,27 +553,60 @@ func (e *engine) transitionVideo(callID string, transition int) error {
 	return err
 }
 
-// sendGroupVideoState signals a camera change in a group call the way WA's
-// engine does there: turning video on sends the plain upgrade request (state
-// 3, never the 1:1 state 11), and turning it off sends nothing at all, since
-// call_video_downgrade only signals a 1:1 peer. The server refuses a state 0
-// in a group call with a 403.
+// sendGroupVideoState signals a camera change in a group call. The first camera
+// turns the call into a video call with the plain upgrade request (state 3,
+// never the 1:1 state 11). Once it is one, the server refuses that request, and
+// a camera goes on and off with states 1 and 6. State 0 is never sent here: the
+// server refuses it too.
 func (e *engine) sendGroupVideoState(callID string, to, creator types.JID, transition int) error {
-	// Source of truth: https://github.com/oxidezap/whatspec/blob/46f630441389e703e04ff3fc012192cf80fdd4ba/generated/wasm.lock.json#L1-L4
-	if transition != signaling.VideoStateUpgradeRequestV2 {
-		e.c.log.Debug().Str("call_id", callID).Msg("group call video off is not signaled")
+	// Source of truth: WA Web VoIP wasm xITnYFuHrtk make_and_send_video_state_msg (func 13610, call_signaling_sender.cc), which allows only states 1, 2, 6 and 12 (mask 0x1046), and fill_message_common_header (func 13592), which addresses it to the group call JID; call_video_request_upgrade (func 13555) sends state 3.
+	e.mu.Lock()
+	m := e.calls[callID]
+	videoCall := m != nil && m.groupUpdate != nil && m.groupUpdate.Media == "video"
+	e.mu.Unlock()
+	state, dec := signaling.VideoStateStopped, ""
+	if transition == signaling.VideoStateUpgradeRequestV2 {
+		state = signaling.VideoStateEnabled
+		if !videoCall {
+			state, dec = signaling.VideoStateUpgradeRequest, signaling.VideoDecRequest
+		}
+	} else if !videoCall {
+		// Nobody shows a camera in a voice call. If our own upgrade is still on
+		// its way, the roster that makes this a video call sends the state.
+		e.c.log.Debug().Str("call_id", callID).Msg("camera off in a group voice call needs no signal")
 		return nil
 	}
 	orientation := 0
 	node := e.videoStateNode(signaling.VideoStateParams{
 		CallID: callID, To: to, CallCreator: creator,
-		State: signaling.VideoStateUpgradeRequest, Dec: signaling.VideoDecRequest, DeviceOrientation: &orientation,
+		State: state, Dec: dec, DeviceOrientation: &orientation,
 	})
 	if err := e.transmitCallNode(context.Background(), node); err != nil {
 		return err
 	}
-	e.c.log.Info().Str("call_id", callID).Msg("asked the group call to turn on our video")
+	e.c.log.Info().Str("call_id", callID).Int("state", state).Msg("told the group call about our camera")
 	return nil
+}
+
+// announceCameraOffToGroup says our camera is off after a roster change in a
+// group video call. The others take everyone in one to have a camera on until
+// told otherwise, and show an empty blurred tile instead of the profile picture.
+func (e *engine) announceCameraOffToGroup(callID string) {
+	// Source of truth: WA Web VoIP wasm xITnYFuHrtk broadcast_call_status (func 12173, call_group_info.cc), run on roster changes: states 2 and 6 always go out, 1 only for a rotated camera. make_and_send_video_state_msg skips it while alone in the call.
+	if len(e.connectedGroupPeers(callID)) == 0 {
+		return
+	}
+	e.mu.Lock()
+	m := e.calls[callID]
+	if m == nil || m.localVideo || m.groupUpdate == nil || m.groupUpdate.Media != "video" {
+		e.mu.Unlock()
+		return
+	}
+	to, creator := m.from, m.creator
+	e.mu.Unlock()
+	if err := e.sendGroupVideoState(callID, to, creator, signaling.VideoStateStopped); err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", callID).Msg("telling the group call our camera is off failed")
+	}
 }
 
 func (e *engine) setVideoEnabled(callID string, enabled bool) error {

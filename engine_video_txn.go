@@ -65,3 +65,19 @@ func (e *engine) videoStateIgnored(callNode, video *waBinary.Node) string {
 	m.videoTxnIn[from.User] = uint32(txn)
 	return ""
 }
+
+// forgetAbsentVideoTxnsLocked drops the last <video state> number of everyone
+// who isn't connected: someone who leaves and comes back counts from 1 again,
+// and every camera change of theirs would be taken for an old one.
+func (m *engineCall) forgetAbsentVideoTxnsLocked(update groupCallUpdate) {
+	// Seen live 2026-12-28: a phone rejoined and its transaction-ids 1 and 2 were dropped as stale.
+	for user := range m.videoTxnIn {
+		connected := false
+		for _, p := range update.Participants {
+			connected = connected || p.State == "connected" && p.JID.User == user
+		}
+		if !connected {
+			delete(m.videoTxnIn, user)
+		}
+	}
+}

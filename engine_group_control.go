@@ -37,6 +37,7 @@ func (e *engine) onUnknownCallEvent(node *waBinary.Node) {
 		committed, outcome := e.applyGroupUpdate(update)
 		if outcome == groupUpdateApplied {
 			e.announceMuteToNewPeers(update.CallID)
+			e.announceCameraOffToGroup(update.CallID)
 		}
 		if outcome != groupUpdateStale {
 			e.sendGroupRelayLatencies(update.CallID)
@@ -294,6 +295,7 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 	}
 	m.group = true
 	m.groupUpdate = &stored
+	m.forgetAbsentVideoTxnsLocked(stored)
 	e.settleStopRingsLocked(stored)
 	var earlyEpoch []byte
 	earlyEpochTxID, earlyEpochFrom := m.earlyEpochTxID, m.earlyEpochFrom

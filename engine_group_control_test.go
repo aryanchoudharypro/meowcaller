@@ -588,8 +588,9 @@ func TestPendingOneToOneVideoGoesToTheGroupOnPromotion(t *testing.T) {
 	if to := video.AttrGetter().JID("to"); to != types.NewJID("CID", "call") {
 		t.Fatalf("video request went to %s, want the call", to)
 	}
-	if state := video.GetChildren()[0].AttrGetter().String("state"); state != strconv.Itoa(signaling.VideoStateUpgradeRequest) {
-		t.Fatalf("video state = %s, want the group upgrade request", state)
+	if state := video.GetChildren()[0].AttrGetter().String("state"); state != strconv.Itoa(signaling.VideoStateEnabled) {
+		// The roster is a video one already; the server refuses an upgrade request then.
+		t.Fatalf("video state = %s, want our camera on", state)
 	}
 }
 

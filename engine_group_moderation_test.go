@@ -3,6 +3,7 @@ package meowcaller
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -201,31 +202,81 @@ func TestGroupCallStaysJoinableAcrossRosters(t *testing.T) {
 	}
 }
 
-func TestGroupCallVideoUsesTheGroupSignaling(t *testing.T) {
-	eng, call, _ := activeGroupCall(t)
-	var sent []string
+// groupVideoStates records every <video> we send: address, state and dec.
+func groupVideoStates(eng *engine) *[]string {
+	sent := &[]string{}
 	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
-		kid := node.GetChildren()[0]
-		sent = append(sent, kid.Tag+":"+kid.AttrGetter().OptionalString("state")+":"+kid.AttrGetter().OptionalString("voip_settings"))
+		if kid := node.GetChildren()[0]; kid.Tag == "video" {
+			to, _ := node.Attrs["to"].(types.JID)
+			ag := kid.AttrGetter()
+			*sent = append(*sent, to.Server+":"+ag.OptionalString("state")+":"+ag.OptionalString("dec")+ag.OptionalString("voip_settings"))
+		}
 		return nil
 	}
+	eng.calls["GCALL"].selfLID = "111@lid"
+	eng.calls["GCALL"].from = types.NewJID("GCALL", "call")
+	eng.calls["GCALL"].groupUpdate.Participants = []groupCallParticipant{
+		{JID: types.NewJID("111", types.HiddenUserServer), State: "connected"},
+		{JID: peerJID(), State: "connected"},
+	}
+	return sent
+}
+
+func wantStates(t *testing.T, when string, sent *[]string, want ...string) {
+	t.Helper()
+	if !slices.Equal(*sent, want) {
+		t.Fatalf("%s: sent %v, want %v", when, *sent, want)
+	}
+	*sent = nil
+}
+
+// Live call 0A3ABDAC of 2026-12-28: every camera after the first was refused
+// with a 403, and nobody heard that one went off.
+func TestGroupCallVideoUsesTheGroupSignaling(t *testing.T) {
+	eng, call, _ := activeGroupCall(t)
+	sent := groupVideoStates(eng)
+	m := eng.calls["GCALL"]
+	m.groupUpdate.Media = "audio"
 	if err := call.StartVideo(); err != nil {
 		t.Fatalf("StartVideo: %v", err)
 	}
-	if m := eng.calls["GCALL"]; !m.localVideo || m.videoGate {
+	if !m.localVideo || m.videoGate {
 		t.Fatalf("localVideo=%v videoGate=%v, want our video on with no gate", m.localVideo, m.videoGate)
 	}
+	wantStates(t, "first camera of a voice call", sent, "call:3:H264")
 	if err := call.SetVideoEnabled(false); err != nil {
 		t.Fatalf("SetVideoEnabled(false): %v", err)
 	}
-	if err := call.StopVideo(); err != nil {
-		t.Fatalf("StopVideo: %v", err)
-	}
+	wantStates(t, "camera off before the call became a video call", sent)
+
+	m.groupUpdate.Media = "video"
+	eng.announceCameraOffToGroup("GCALL")
+	wantStates(t, "the call became a video call with our camera off", sent, "call:6:")
 	if err := call.SetVideoEnabled(true); err != nil {
 		t.Fatalf("SetVideoEnabled(true): %v", err)
 	}
-	if len(sent) != 2 || sent[0] != "video:3:" || sent[1] != "video:3:" {
-		t.Fatalf("sent %v, want two plain upgrade requests and nothing for video off", sent)
+	eng.announceCameraOffToGroup("GCALL")
+	wantStates(t, "camera on in a video call", sent, "call:1:")
+	if err := call.StopVideo(); err != nil {
+		t.Fatalf("StopVideo: %v", err)
+	}
+	wantStates(t, "camera off in a video call", sent, "call:6:")
+	m.groupUpdate.Participants = m.groupUpdate.Participants[:1]
+	eng.announceCameraOffToGroup("GCALL")
+	wantStates(t, "alone in the call", sent)
+}
+
+func TestRejoinedParticipantsCameraStatesAreNotStale(t *testing.T) {
+	eng, _, _ := activeGroupCall(t)
+	m := eng.calls["GCALL"]
+	m.videoTxnIn = map[string]uint32{"184": 2, "186": 3}
+	left := groupCallUpdate{Participants: []groupCallParticipant{
+		{JID: types.NewJID("184", types.HiddenUserServer), State: "invited"},
+		{JID: types.NewJID("186", types.HiddenUserServer), State: "connected"},
+	}}
+	m.forgetAbsentVideoTxnsLocked(left)
+	if _, kept := m.videoTxnIn["184"]; kept || m.videoTxnIn["186"] != 3 {
+		t.Fatalf("videoTxnIn = %v, want only the one still connected", m.videoTxnIn)
 	}
 }
 

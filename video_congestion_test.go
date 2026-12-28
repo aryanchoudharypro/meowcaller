@@ -88,3 +88,17 @@ func TestVideoSenderIgnoresBacklogOfAChannelWithoutOne(t *testing.T) {
 type plainSender struct{ sent int }
 
 func (c *plainSender) Send(data []byte) (int, error) { c.sent++; return len(data), nil }
+
+func TestCameraEnabledAfterItsKeyframeAsksForAnother(t *testing.T) {
+	sender, asked := newTestVideoSender(t, &backlogChannel{})
+	sender.active = false
+	sender.send(testIDR, 0)
+	if *asked != 0 {
+		t.Fatalf("asked %d times with the camera off", *asked)
+	}
+	sender.enable(false)
+	sender.send(testDelta, 0)
+	if *asked != 1 {
+		t.Fatalf("asked %d times for a keyframe, want 1", *asked)
+	}
+}

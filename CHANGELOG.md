@@ -7,6 +7,14 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — group call cameras — `implemented`
+
+- Turning a camera on in a group call that is already a video call sends `<video state="1">`. We sent the upgrade request (state 3) each time, which the server refuses with a 403 once the call is a video call (six times in one live call on 2026-12-28).
+- Turning it off sends `<video state="6">`; we sent nothing, and the others kept an empty blurred tile instead of the profile picture. State 6 also goes out on every roster change of a video call while our camera is off, as WA's `broadcast_call_status` does (wasm `xITnYFuHrtk` func 12173, 13610; captured phones do the same).
+- A participant's camera states count again after they leave and rejoin: their `transaction-id` starts over and was taken for an old one.
+- Received group video goes through the reordering hold and is asked for again when lost, as in 1:1 calls. One swapped pair of packets used to cost every picture up to the next keyframe: 176 of 1,113 came out in the live call, all of them with its arrival order replayed through the hold.
+- Unit tests pass; the sent states are NOT VALIDATED live.
+
 ### srtp — hop-by-hop WARP signature — `implemented`
 
 - `HbhWarpSigner`: the HMAC-SHA256 a relay can ask for on packets that carry a WARP message, its key from `<hbh_key>` ("warp auth salt", "warp auth key"), and WA's rule for which packets get it (wasm `xITnYFuHrtk` func 11703, 11707, 11710, 13868). Nothing we send qualifies yet: we put no WARP messages on our packets and send no hop-by-hop FEC. With the bitmap at 2, as the server sends it, WA doesn't sign voice or video either.

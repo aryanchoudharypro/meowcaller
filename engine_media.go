@@ -54,7 +54,9 @@ type videoReceiveState struct {
 	assembler   rtp.H264AccessUnitAssembler
 	orientation int
 	// fec holds the camera packets behind a sequence gap, briefly, so a late packet or one
-	// rebuilt from the peer's repair stream can fill it. Only a one-to-one call uses it.
+	// rebuilt from the peer's repair stream can fill it. A group call has no repair stream,
+	// but needs the hold as much: without it one swapped pair costs every picture up to the
+	// next keyframe.
 	fec rtp.InboundFec
 	// ssrc is the camera stream fec is following; a new one starts it afresh.
 	ssrc uint32
@@ -1549,13 +1551,13 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 						sendNACK(audioRtcp, ssrc, seqs, false)
 					}
 				}
-				if groupMode.Load() {
-					continue
-				}
 				if !call.videoNackOff.Load() {
 					for ssrc, seqs := range videoNacks.due(now) {
 						sendNACK(videoRtcp, ssrc, seqs, true)
 					}
+				}
+				if groupMode.Load() {
+					continue
 				}
 				if videoFrozen(now.UnixNano(), lastCameraPacket.Load(), lastCameraFrame.Load(), cameraResumed.Load(),
 					lastFreezePLI.Load(), call.pliFreezeTimeout()) {
@@ -2315,7 +2317,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			videoWirePacket++
 			videoState.lastMedia = media
 			mediaPayload, carried := rtp.SplitAudioPiggyback(pkt, media.Payload)
-			if media.ScreenShare || groupMode.Load() {
+			if media.ScreenShare {
 				deliverCarriedAudio(carried)
 				pushVideoPayload(media, vh, videoState, mediaPayload)
 				continue
@@ -2911,8 +2913,14 @@ func (vs *videoSender) send(au []byte, duration time.Duration) {
 		sendOne = elected.SendElected
 	}
 	frame := vs.frame
+	// The camera's first keyframe can come before the call is told the camera
+	// is on, and the next may be seconds away.
+	waitingForIDR := vs.active && !vs.sendGated && vs.keyframeRequired
 	vs.mu.Unlock()
 	if len(packets) == 0 {
+		if waitingForIDR && vs.requestIDR != nil {
+			vs.requestIDR()
+		}
 		return
 	}
 	// Spread a large frame over the first half of its own duration so the
