@@ -309,11 +309,9 @@ func BuildHeartbeat(callID string, callCreator types.JID, wrapperID string, log 
 		Str("wrapper_id", wrapperID).
 		Msg("building heartbeat stanza")
 	action := waBinary.Node{Tag: "heartbeat", Attrs: waBinary.Attrs{"call-id": callID, "call-creator": callCreator}}
-	return waBinary.Node{
-		Tag:     "call",
-		Attrs:   waBinary.Attrs{"to": callID + "@call", "id": wrapperID},
-		Content: []waBinary.Node{action},
-	}
+	// The address has to be a JID: the server never answers a heartbeat to the
+	// same text sent as a string, and ends the group call after about 67 s.
+	return callWrap(types.NewJID(callID, "call"), &wrapperID, action)
 }
 
 // TerminateParams are the inputs to BuildTerminate.

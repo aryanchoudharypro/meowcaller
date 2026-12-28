@@ -191,8 +191,17 @@ func TestRelayLatencyEncodingAndHeartbeat(t *testing.T) {
 	}
 
 	hb := BuildHeartbeat("CALLID", creator, "DEADBEEF")
-	if to, _ := attrString(hb, "to"); to != "CALLID@call" {
-		t.Errorf("heartbeat to = %q, want CALLID@call", to)
+	encoded, err := waBinary.Marshal(hb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := waBinary.Unmarshal(encoded[1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A string with the same text decodes as a string: the server ignores it.
+	if to := decoded.Attrs["to"]; to != types.NewJID("CALLID", "call") {
+		t.Errorf("heartbeat to = %#v on the wire, want the JID CALLID@call", to)
 	}
 	if id, _ := attrString(hb, "id"); id != "DEADBEEF" {
 		t.Errorf("heartbeat id = %q, want DEADBEEF", id)

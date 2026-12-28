@@ -7,6 +7,11 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### signaling — group call heartbeat — `implemented`
+
+- The heartbeat goes to the call's JID, as WA Web's `GROUP_CALL_JID` does. It was sent to the same text as a plain string, which the server never acknowledged: it ended every group call about 67 s in with `group_call_ended` (seen live twice on 2026-12-28).
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine, signaling — adding people to a call — `implemented`
 
 - `Call.StopRinging` sends `<peer_state t><user state="cancel_offer" jid/></peer_state>` for a person, as WA Web does (wasm `xITnYFuHrtk` func 13599, 12363). `<cancel_offer>` is for bots only: naming a person in it made the server drop the connection with a 503 each time, and they kept ringing.

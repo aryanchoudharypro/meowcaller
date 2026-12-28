@@ -455,7 +455,7 @@ func TestConnectedGroupMemberSendsCallHeartbeatUntilTheCallEnds(t *testing.T) {
 	select {
 	case node := <-heartbeats:
 		action := node.GetChildren()[0]
-		if node.Attrs["to"] != "GROUP@call" || action.Attrs["call-id"] != "GROUP" ||
+		if node.Attrs["to"] != types.NewJID("GROUP", "call") || action.Attrs["call-id"] != "GROUP" ||
 			action.Attrs["call-creator"] != creator {
 			t.Fatalf("heartbeat = %#v", node)
 		}
