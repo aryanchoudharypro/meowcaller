@@ -10,6 +10,8 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 ### engine, signaling — adding people to a call — `implemented`
 
 - `Call.StopRinging` sends `<peer_state t><user state="cancel_offer" jid/></peer_state>` for a person, as WA Web does (wasm `xITnYFuHrtk` func 13599, 12363). `<cancel_offer>` is for bots only: naming a person in it made the server drop the connection with a 503 each time, and they kept ringing.
+- `Call.StopRinging` returns once the server confirmed it, by its ack or a roster in which they aren't rung any more; otherwise `ErrStopRingingUnconfirmed` after 10 s, or `ErrParticipantAnswered`. New errors, longer call.
+- The socket to an IPv4 relay is IPv4 only on Windows too, where it was dual-stack.
 - The invitation that turns a 1:1 call into a group call names the device that answered. An accept carries no capability, so the last device to preaccept was named instead, and the server built the group with, say, the phone while the call was on a computer.
 - Unit tests pass; NOT VALIDATED live.
 

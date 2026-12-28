@@ -2,6 +2,7 @@ package meowcaller
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -259,22 +260,55 @@ func TestRefusedMuteStateGoesToTheNewParticipantOnceMore(t *testing.T) {
 	}
 }
 
-func TestStopRingingSendsPeerStateForPeople(t *testing.T) {
-	eng, call := testEngineWithOutgoingCall()
-	eng.c.wa = whatsmeow.NewClient(&store.Device{}, waLog.Noop)
-	var sent []waBinary.Node
-	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
-		sent = append(sent, node)
-		return nil
+func TestStopRingingSendsPeerStateAndWaitsForTheServer(t *testing.T) {
+	target := types.NewJID("333333333333333", types.HiddenUserServer)
+	roster := func(state string) groupCallUpdate {
+		return groupCallUpdate{CallID: "CID", TransactionID: 5, Participants: []groupCallParticipant{{JID: target, State: state}}}
 	}
-	if err := call.StopRinging(context.Background(), "333333333333333:4@lid"); err != nil {
-		t.Fatal(err)
+	ack := func(id any, errCode string) *waBinary.Node {
+		attrs := waBinary.Attrs{"class": "call", "type": "peer_state", "id": id}
+		if errCode != "" {
+			attrs["error"] = errCode
+		}
+		return &waBinary.Node{Tag: "ack", Attrs: attrs}
 	}
-	if len(sent) != 1 || sent[0].GetChildren()[0].Tag != "peer_state" {
-		t.Fatalf("sent %v, want one peer_state", sent)
+	settle := func(eng *engine, state string) {
+		eng.mu.Lock()
+		eng.settleStopRingsLocked(roster(state))
+		eng.mu.Unlock()
 	}
-	user := sent[0].GetChildren()[0].GetChildren()[0]
-	if want := types.NewJID("333333333333333", types.HiddenUserServer); user.Attrs["jid"] != want || user.Attrs["state"] != "cancel_offer" {
-		t.Fatalf("user = %v, want %s in state cancel_offer", user.Attrs, want)
+	for _, tc := range []struct {
+		name   string
+		answer func(eng *engine, id any)
+		check  func(error) bool
+	}{
+		{"acknowledged", func(eng *engine, id any) { eng.onCallAck(ack(id, "")) }, func(err error) bool { return err == nil }},
+		{"refused", func(eng *engine, id any) { eng.onCallAck(ack(id, "403")) }, func(err error) bool { return err != nil }},
+		{"off the roster", func(eng *engine, _ any) { settle(eng, "cancel_offer") }, func(err error) bool { return err == nil }},
+		{"answered", func(eng *engine, _ any) { settle(eng, "connected") }, func(err error) bool { return errors.Is(err, ErrParticipantAnswered) }},
+		{"still ringing", func(eng *engine, _ any) { settle(eng, "receipt") }, func(err error) bool { return errors.Is(err, context.DeadlineExceeded) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, call := testEngineWithOutgoingCall()
+			eng.c.wa = whatsmeow.NewClient(&store.Device{}, waLog.Noop)
+			var sent waBinary.Node
+			eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+				sent = node
+				tc.answer(eng, node.Attrs["id"])
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			if err := call.StopRinging(ctx, "333333333333333:4@lid"); !tc.check(err) {
+				t.Fatalf("StopRinging = %v", err)
+			}
+			action := sent.GetChildren()[0]
+			if user := action.GetChildren()[0]; action.Tag != "peer_state" || user.Attrs["jid"] != target || user.Attrs["state"] != "cancel_offer" {
+				t.Fatalf("sent %v", sent)
+			}
+			if len(eng.stopRings) != 0 {
+				t.Fatalf("%d requests left", len(eng.stopRings))
+			}
+		})
 	}
 }

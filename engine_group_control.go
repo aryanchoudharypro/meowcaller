@@ -294,6 +294,7 @@ func (e *engine) applyGroupUpdate(update groupCallUpdate) (groupCallUpdate, grou
 	}
 	m.group = true
 	m.groupUpdate = &stored
+	e.settleStopRingsLocked(stored)
 	var earlyEpoch []byte
 	earlyEpochTxID, earlyEpochFrom := m.earlyEpochTxID, m.earlyEpochFrom
 	if earlyEpochTxID <= stored.TransactionID {

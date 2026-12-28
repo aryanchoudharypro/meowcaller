@@ -81,6 +81,9 @@ type engine struct {
 	// invites holds the invitations into running calls the server hasn't
 	// answered yet, by stanza id.
 	invites map[string]pendingInvite
+	// stopRings holds the requests to stop ringing someone that the server
+	// hasn't answered yet, by stanza id.
+	stopRings map[string]pendingStopRing
 	// muteAnnounces holds the mute states sent to people who just joined that
 	// the server hasn't answered yet, by stanza id.
 	muteAnnounces map[string]muteAnnounce
@@ -1994,6 +1997,9 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 	}
 	if ackKind == "mute_v2" {
 		e.onMuteAnnounceAck(ack.AttrGetter().OptionalString("id"), ack.AttrGetter().OptionalString("error"))
+	}
+	if ackKind == "peer_state" || ackKind == "" {
+		e.onStopRingAck(ack.AttrGetter().OptionalString("id"), ack.AttrGetter().OptionalString("error"))
 	}
 	var invite pendingInvite
 	wasInvite := false

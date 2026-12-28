@@ -274,7 +274,7 @@ func listenRelayUDP(relayAddr *net.UDPAddr) (*net.UDPConn, error) {
 	if relayAddr.IP.To4() == nil {
 		return net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified, Port: 0})
 	}
-	return net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	return net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 }
 
 // steadyUDP keeps reading past an error that doesn't close the socket. On

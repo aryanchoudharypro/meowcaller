@@ -305,8 +305,67 @@ func rosterParticipant(update *groupCallUpdate, target types.JID) (groupCallPart
 	return groupCallParticipant{}, false
 }
 
+var (
+	// ErrStopRingingUnconfirmed is returned by StopRinging when the server
+	// didn't answer, so the person may still be rung.
+	ErrStopRingingUnconfirmed = errors.New("meowcaller: the server didn't confirm that ringing stopped")
+	// ErrParticipantAnswered is returned by StopRinging when the person joined
+	// the call before the ringing could be stopped.
+	ErrParticipantAnswered = errors.New("meowcaller: participant answered before ringing stopped")
+)
+
+// stopRingTimeout is how long StopRinging waits for the server's answer.
+const stopRingTimeout = 10 * time.Second
+
+// pendingStopRing is a request to stop ringing someone, not answered yet.
+type pendingStopRing struct {
+	callID string
+	target types.JID
+	done   chan error
+}
+
+// onStopRingAck settles the request to stop ringing with this stanza id.
+func (e *engine) onStopRingAck(id, errCode string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	pending, ok := e.stopRings[id]
+	if !ok {
+		return
+	}
+	delete(e.stopRings, id)
+	if errCode != "" {
+		pending.done <- fmt.Errorf("meowcaller: server refused to stop ringing: %s", errCode)
+		return
+	}
+	pending.done <- nil
+}
+
+// settleStopRingsLocked settles the requests to stop ringing people who
+// aren't rung any more according to the call's new roster.
+func (e *engine) settleStopRingsLocked(roster groupCallUpdate) {
+	for id, pending := range e.stopRings {
+		if pending.callID != roster.CallID {
+			continue
+		}
+		var result error
+		ringing := false
+		if participant, ok := rosterParticipant(&roster, pending.target); ok {
+			switch participant.State {
+			case "outgoing", "receipt", "ringing":
+				ringing = true
+			case "connected":
+				result = ErrParticipantAnswered
+			}
+		}
+		if !ringing {
+			delete(e.stopRings, id)
+			pending.done <- result
+		}
+	}
+}
+
 // StopRinging stops ringing someone who was invited to this group call and
-// has not answered yet.
+// has not answered yet. It returns once the server confirmed it.
 func (c *Call) StopRinging(ctx context.Context, user string) error {
 	return c.eng.stopRinging(ctx, c.id, user)
 }
@@ -325,10 +384,36 @@ func (e *engine) stopRinging(ctx context.Context, callID, user string) error {
 		return err
 	}
 	target := targetLID.ToNonAD()
-	node := signaling.BuildPeerState(callID, creator, target, "cancel_offer", time.Now(), e.nextCallNodeID())
+	id := e.nextCallNodeID()
+	node := signaling.BuildPeerState(callID, creator, target, "cancel_offer", time.Now(), id)
+	pending := pendingStopRing{callID: callID, target: target, done: make(chan error, 1)}
+	e.mu.Lock()
+	if e.stopRings == nil {
+		e.stopRings = make(map[string]pendingStopRing)
+	}
+	e.stopRings[id] = pending
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		delete(e.stopRings, id)
+		e.mu.Unlock()
+	}()
 	if err := e.transmitCallNode(ctx, node); err != nil {
 		e.c.log.Warn().Err(err).Str("call_id", callID).Msg("send stop ringing failed")
 		return fmt.Errorf("meowcaller: stop ringing: %w", err)
+	}
+	timeout := time.NewTimer(stopRingTimeout)
+	defer timeout.Stop()
+	select {
+	case err = <-pending.done:
+	case <-timeout.C:
+		err = ErrStopRingingUnconfirmed
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	if err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", callID).Stringer("target", target).Msg("ringing not stopped")
+		return err
 	}
 	e.c.log.Info().Str("call_id", callID).Stringer("target", target).Msg("stopped ringing")
 	return nil
