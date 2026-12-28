@@ -259,8 +259,10 @@ const webClientRelayPort = 3478
 // del2c01 and heard nothing). alreadyBound reports whether the chosen
 // endpoint is one the call is connected to, so no redial is needed. Relays
 // named in skip never answered an allocation in this call and are passed
-// over, as long as another usable relay is left.
-func selectGroupRelayEndpoint(bound []relayEndpoint, groupRelay *relayData, skip map[string]bool) (target relayEndpoint, alreadyBound bool, ok bool) {
+// over, as long as another usable relay is left. elected is the relay the
+// participants' latencies elect (electGroupRelay), empty while unknown; it goes
+// before the first one.
+func selectGroupRelayEndpoint(bound []relayEndpoint, groupRelay *relayData, elected string, skip map[string]bool) (target relayEndpoint, alreadyBound bool, ok bool) {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/d9f78b806f1f4ca80c8008caa5846e5d542c2c55/wacore/src/voip/engine.rs#L3743-L3760
 	if groupRelay == nil {
 		return relayEndpoint{}, false, false
@@ -283,6 +285,14 @@ func selectGroupRelayEndpoint(bound []relayEndpoint, groupRelay *relayData, skip
 			usable = func(endpoint *relayEndpoint) bool {
 				return plain(endpoint) && !skip[endpoint.relayName]
 			}
+		}
+	}
+	if slices.ContainsFunc(groupRelay.endpoints, func(endpoint relayEndpoint) bool {
+		return endpoint.relayName == elected && usable(&endpoint)
+	}) {
+		anyRelay := usable
+		usable = func(endpoint *relayEndpoint) bool {
+			return anyRelay(endpoint) && endpoint.relayName == elected
 		}
 	}
 	var preferred *relayEndpoint

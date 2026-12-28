@@ -7,6 +7,13 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine — group relay latencies — `implemented`
+
+- A cross-POP relay (`xtoken_id`) is reported to the others as 0 ms, as WA's engine does (wasm `xITnYFuHrtk` func 11722). We said nothing about it, and WA elects the relay the most participants reported (func 11718): a phone that joined on 2026-12-28 went to another relay than ours and nobody heard it.
+- The group relay is elected from everyone's latencies by WA's rule (`find_best_relay`): most reports first, then the earlier relay unless a later one is over 200 ms better in total. Until everyone has reported, the allocation's first relay stands, as before.
+- In a group call each latency of a participant is answered at most once, and not when our own report covers it. Two of our clients answered each other's answers without end, about 2,400 stanzas a minute each way.
+- Unit tests pass; NOT VALIDATED live.
+
 ### engine, signaling — group calls we aren't in — `implemented`
 
 - A call reminder is a `<reminder>` with `ts` in milliseconds, as the server sent it on 2026-12-28. Only `<group_call_reminder>` was read, so `OnCallReminder` never fired, for call links either.

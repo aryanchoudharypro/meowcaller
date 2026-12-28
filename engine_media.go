@@ -630,7 +630,7 @@ func (e *engine) rebindGroupRelay(ctx context.Context, ch *relayFanout, bound []
 	if err != nil {
 		return bound, err
 	}
-	target, alreadyBound, ok := selectGroupRelayEndpoint(bound, groupRelay, skip)
+	target, alreadyBound, ok := selectGroupRelayEndpoint(bound, groupRelay, e.electedGroupRelay(update.CallID), skip)
 	if !ok {
 		return bound, fmt.Errorf("meowcaller: group relay has no usable endpoint")
 	}
@@ -1092,6 +1092,12 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 						watchedSince = time.Time{}
 						allocateState.Resend()
 					}
+				}
+				if elected := e.electedGroupRelay(callID); elected != "" && len(boundRelays) > 0 && allocateState.HasGroup() &&
+					elected != boundRelays[0].relayName && !unanswered[elected] {
+					log.Info().Str("call_id", callID).Str("from_relay", boundRelays[0].relayName).Str("relay_name", elected).
+						Msg("the participants' latencies elect another relay; moving to it")
+					allocateState.Resend()
 				}
 				if update != nil && allocateState.Pending(update.Relay, subscribedPIDs) {
 					var relayTx [12]byte

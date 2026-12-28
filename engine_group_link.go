@@ -79,9 +79,14 @@ func (e *engine) answerLinkRelayLatency(ev *events.CallRelayLatency, rl *waBinar
 		}
 	}
 	e.mu.Unlock()
+	transactionID := rl.AttrGetter().OptionalString("transaction-id")
 	for _, resp := range linkRelayLatencyReplies(ev, rl, offered) {
-		resp.Attrs["id"] = e.c.wa.GenerateMessageID()
-		if err := e.c.wa.DangerousInternals().SendNode(context.Background(), resp); err != nil {
+		te := resp.GetChildren()[0].GetChildren()[0]
+		if !e.shouldAnswerRelayProbe(ev.CallID, ev.From, transactionID, te.AttrGetter().OptionalString("relay_name")) {
+			continue
+		}
+		resp.Attrs["id"] = e.nextCallNodeID()
+		if err := e.transmitCallNode(context.Background(), resp); err != nil {
 			e.c.log.Warn().Err(err).Str("call_id", ev.CallID).Msg("answer call-link relay latency failed")
 			return
 		}

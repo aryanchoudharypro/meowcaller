@@ -144,7 +144,7 @@ func TestSelectGroupRelayEndpointFollowsTheAllocationsFirstRelay(t *testing.T) {
 			{relayName: "bom5c02", tokenID: 2, addresses: []relayAddress{{ipv4: "57.144.43.57", port: 3478}}},
 		},
 	}
-	target, alreadyBound, ok := selectGroupRelayEndpoint(bound, group, nil)
+	target, alreadyBound, ok := selectGroupRelayEndpoint(bound, group, "", nil)
 	if !ok || alreadyBound || target.relayName != "del2c03" || target.tokenID != 1 {
 		t.Fatalf("target = %+v alreadyBound=%v ok=%v, want a redial to del2c03", target, alreadyBound, ok)
 	}
@@ -152,14 +152,14 @@ func TestSelectGroupRelayEndpointFollowsTheAllocationsFirstRelay(t *testing.T) {
 	// The allocation's first relay is one the call is already on: no redial,
 	// but the endpoint carries the group token.
 	group.endpoints[0], group.endpoints[1] = group.endpoints[1], group.endpoints[0]
-	target, alreadyBound, ok = selectGroupRelayEndpoint(bound, group, nil)
+	target, alreadyBound, ok = selectGroupRelayEndpoint(bound, group, "", nil)
 	if !ok || !alreadyBound || target.relayName != "bom5c02" || target.tokenID != 2 {
 		t.Fatalf("target = %+v alreadyBound=%v ok=%v, want the bound bom5c02 with the group token", target, alreadyBound, ok)
 	}
 
 	// Same relay name on a different address is a different socket.
 	group.endpoints[0].addresses = []relayAddress{{ipv4: "57.144.43.58", port: 3478}}
-	if target, alreadyBound, ok = selectGroupRelayEndpoint(bound, group, nil); !ok || alreadyBound {
+	if target, alreadyBound, ok = selectGroupRelayEndpoint(bound, group, "", nil); !ok || alreadyBound {
 		t.Fatalf("target = %+v alreadyBound=%v ok=%v, want a redial for the moved address", target, alreadyBound, ok)
 	}
 
@@ -168,7 +168,7 @@ func TestSelectGroupRelayEndpointFollowsTheAllocationsFirstRelay(t *testing.T) {
 		{relayName: "ccu2c02", tokenID: 9, addresses: []relayAddress{{ipv4: "10.0.0.2", port: 3478}}},
 		{relayName: "maa5c01", tokenID: 0, addresses: []relayAddress{{ipv4: "10.0.0.3", port: 3478}}},
 	}
-	if target, _, ok = selectGroupRelayEndpoint(bound, group, nil); !ok || target.relayName != "maa5c01" {
+	if target, _, ok = selectGroupRelayEndpoint(bound, group, "", nil); !ok || target.relayName != "maa5c01" {
 		t.Fatalf("target = %+v ok=%v, want maa5c01", target, ok)
 	}
 
@@ -176,7 +176,7 @@ func TestSelectGroupRelayEndpointFollowsTheAllocationsFirstRelay(t *testing.T) {
 	group.endpoints = append([]relayEndpoint{
 		{relayName: "fdel1c03", isFNA: true, tokenID: 0, addresses: []relayAddress{{ipv4: "10.0.0.1", port: 3478}}},
 	}, group.endpoints...)
-	if target, _, ok = selectGroupRelayEndpoint(bound, group, nil); !ok || target.relayName != "fdel1c03" || !target.isFNA {
+	if target, _, ok = selectGroupRelayEndpoint(bound, group, "", nil); !ok || target.relayName != "fdel1c03" || !target.isFNA {
 		t.Fatalf("target = %+v ok=%v, want the FNA fdel1c03", target, ok)
 	}
 }
@@ -329,7 +329,7 @@ func TestGroupRelayDataDialsNativeBlocksOverPlainUDP(t *testing.T) {
 				t.Fatalf("native=%v: endpoint plainUDP=%v", native, ep.plainUDP)
 			}
 		}
-		target, _, ok := selectGroupRelayEndpoint(nil, rd, nil)
+		target, _, ok := selectGroupRelayEndpoint(nil, rd, "", nil)
 		if !ok || target.plainUDP != native {
 			t.Fatalf("native=%v: selected plainUDP=%v ok=%v", native, target.plainUDP, ok)
 		}
@@ -348,20 +348,20 @@ func TestSelectGroupRelayEndpointSkipsRelaysThatNeverAnswered(t *testing.T) {
 			{relayName: "bom2c04", tokenID: 0, addresses: []relayAddress{{ipv4: "57.144.177.50", port: 3478}}},
 		},
 	}
-	if target, _, ok := selectGroupRelayEndpoint(nil, group, nil); !ok || target.relayName != "del2c03" || !target.xpop {
+	if target, _, ok := selectGroupRelayEndpoint(nil, group, "", nil); !ok || target.relayName != "del2c03" || !target.xpop {
 		t.Fatalf("target = %+v ok=%v, want the listed-first xpop del2c03", target, ok)
 	}
 	bound := []relayEndpoint{group.endpoints[0]}
-	target, alreadyBound, ok := selectGroupRelayEndpoint(bound, group, map[string]bool{"del2c03": true})
+	target, alreadyBound, ok := selectGroupRelayEndpoint(bound, group, "", map[string]bool{"del2c03": true})
 	if !ok || alreadyBound || target.relayName != "del2c01" || target.tokenID != 1 {
 		t.Fatalf("target = %+v alreadyBound=%v ok=%v, want a redial to del2c01", target, alreadyBound, ok)
 	}
-	target, _, ok = selectGroupRelayEndpoint(nil, group, map[string]bool{"del2c03": true, "del2c01": true})
+	target, _, ok = selectGroupRelayEndpoint(nil, group, "", map[string]bool{"del2c03": true, "del2c01": true})
 	if !ok || target.relayName != "bom2c04" {
 		t.Fatalf("target = %+v ok=%v, want bom2c04", target, ok)
 	}
 	// With every relay skipped the order starts over rather than giving up.
-	target, _, ok = selectGroupRelayEndpoint(nil, group, map[string]bool{"del2c03": true, "del2c01": true, "bom2c04": true})
+	target, _, ok = selectGroupRelayEndpoint(nil, group, "", map[string]bool{"del2c03": true, "del2c01": true, "bom2c04": true})
 	if !ok || target.relayName != "del2c03" {
 		t.Fatalf("target = %+v ok=%v, want del2c03 again", target, ok)
 	}
@@ -392,5 +392,27 @@ func TestGroupRelayAllocateStateResendGoesOutAgain(t *testing.T) {
 	}
 	if state.Pending(relayUpdate, nil) {
 		t.Fatal("the resent allocation is still pending")
+	}
+}
+
+func TestSelectGroupRelayTakesTheElectedOne(t *testing.T) {
+	address := func(ip string) []relayAddress { return []relayAddress{{ipv4: ip, port: 3478}} }
+	group := &relayData{relayTokens: [][]byte{{1}, {2}}, endpoints: []relayEndpoint{
+		{relayName: "del2c03", tokenID: 0, addresses: address("57.144.147.50")},
+		{relayName: "iad3c01", tokenID: 1, addresses: address("57.144.10.50")},
+	}}
+	for _, tc := range []struct {
+		elected string
+		skip    map[string]bool
+		want    string
+	}{
+		{"", nil, "del2c03"},
+		{"iad3c01", nil, "iad3c01"},
+		{"gone1c01", nil, "del2c03"},
+		{"iad3c01", map[string]bool{"iad3c01": true}, "del2c03"},
+	} {
+		if got, _, ok := selectGroupRelayEndpoint(nil, group, tc.elected, tc.skip); !ok || got.relayName != tc.want {
+			t.Errorf("elected %q, skip %v: got %q, want %q", tc.elected, tc.skip, got.relayName, tc.want)
+		}
 	}
 }

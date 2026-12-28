@@ -230,6 +230,12 @@ type engineCall struct {
 	// that got that report.
 	relayLatencyTransaction uint32
 	relayLatencySent        map[string]bool
+	// relayProbesAnswered holds the participants' relay latencies we answered
+	// in this group call, by user, transaction and relay.
+	relayProbesAnswered map[string]bool
+	// relayReports is what the participants measured, by relay transaction,
+	// user and relay name.
+	relayReports map[uint32]map[string]map[string]uint32
 
 	// answered is set by the first Answer. WA Web takes only the first press
 	// of Accept or Decline (one in-flight ref guards both buttons); an
@@ -1430,6 +1436,13 @@ func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 		return
 	}
 	e.notePeerDownlink(m, ev, rl)
+	var measured []rlProbe
+	for _, te := range rl.GetChildren() {
+		if ag := te.AttrGetter(); te.Tag == "te" && ag.OptionalString("latency") != "" {
+			measured = append(measured, rlProbe{latency: decodeLatency(ag.String("latency")), relayName: ag.OptionalString("relay_name")})
+		}
+	}
+	e.noteGroupRelayReport(ev.CallID, ev.From, rl.AttrGetter().OptionalString("transaction-id"), measured)
 	e.mu.Lock()
 	linkProbe := m.group && m.link
 	e.mu.Unlock()
@@ -1479,6 +1492,9 @@ func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 			e.c.log.Debug().Str("call_id", ev.CallID).Str("relay_name", name).Msg("skipping latency response for relay outside the offer")
 			continue
 		}
+		if !e.shouldAnswerRelayProbe(ev.CallID, ev.From, transactionID, name) {
+			continue
+		}
 		probes = append(probes, rlProbe{
 			latency:   decodeLatency(ag.String("latency")),
 			relayName: name,
@@ -1495,8 +1511,8 @@ func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 			AddressBytes:  p.addr,
 			TransactionID: transactionID,
 		})
-		resp.Attrs["id"] = e.c.wa.GenerateMessageID()
-		if err := e.c.wa.DangerousInternals().SendNode(context.Background(), resp); err != nil {
+		resp.Attrs["id"] = e.nextCallNodeID()
+		if err := e.transmitCallNode(context.Background(), resp); err != nil {
 			e.c.log.Error().Err(err).Str("call_id", ev.CallID).Msg("send relaylatency failed")
 			return
 		}
