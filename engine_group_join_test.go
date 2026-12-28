@@ -6,9 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 func testEngineWithGroupInvite(callID string) (*engine, *Call, *[]waBinary.Node) {
@@ -287,5 +290,59 @@ func TestCheckOngoingCallsQueriesAndDropsEndedCalls(t *testing.T) {
 	eng.onCallAck(&waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "call", "type": "lobby", "id": id, "error": "404"}})
 	if len(eng.c.JoinableCalls()) != 0 {
 		t.Fatal("call still joinable after the server refused the lobby query")
+	}
+}
+
+func TestRestoredJoinableCallsAreListedAndChecked(t *testing.T) {
+	eng, _ := testEngineWithOutgoingCall()
+	eng.c.wa = whatsmeow.NewClient(&store.Device{}, waLog.Noop)
+	creator := types.NewJID("111111111111111", types.HiddenUserServer)
+	now := time.Now()
+	var listed [][]JoinableCall
+	eng.onJoinable = func(list []JoinableCall) { listed = append(listed, list) }
+	eng.restoreJoinable([]JoinableCall{
+		{CallID: "GOING", Creator: creator, Connected: 2, Seen: now},
+		{CallID: "OLD", Creator: creator, Connected: 2, Seen: now.Add(-joinableMaxAge - time.Minute)},
+		{CallID: "CID", Creator: creator, Seen: now}, // the call we are in
+		{CallID: "NOCREATOR", Seen: now},
+	})
+	if len(listed) != 1 || len(listed[0]) != 1 || listed[0][0].CallID != "GOING" {
+		t.Fatalf("listed %+v, want only GOING", listed)
+	}
+	var query waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error { query = node; return nil }
+	eng.checkOngoingCalls(context.Background())
+	if query.Tag == "" || query.GetChildren()[0].Tag != "lobby" {
+		t.Fatalf("sent %v, want a lobby query for the restored call", query)
+	}
+	eng.onCallAck(&waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "call", "type": "lobby", "id": query.Attrs["id"], "error": "404"}})
+	if last := listed[len(listed)-1]; len(last) != 0 {
+		t.Fatalf("still listed after the server said it's over: %+v", last)
+	}
+}
+
+func TestOngoingCallReminderReachesTheApp(t *testing.T) {
+	eng, _ := testEngineWithOutgoingCall()
+	var got []CallReminder
+	eng.onReminder = func(r CallReminder) { got = append(got, r) }
+	person := func(user string) waBinary.Node {
+		return waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": types.NewJID(user, types.HiddenUserServer), "state": "connected"}}
+	}
+	creator := types.NewJID("111111111111111", types.HiddenUserServer)
+	// The shape of the one received on 2026-12-28.
+	node := &waBinary.Node{Tag: "call", Attrs: waBinary.Attrs{"from": types.NewJID("G1", "call"), "id": "1"}, Content: []waBinary.Node{{
+		Tag: "reminder", Attrs: waBinary.Attrs{"call-id": "G1", "call-creator": creator, "ts": "1798473151473"},
+		Content: []waBinary.Node{{
+			Tag:     "group_info",
+			Attrs:   waBinary.Attrs{"call-id": "G1", "call-creator": creator, "media": "audio", "transaction-id": "26", "connected-limit": "32"},
+			Content: []waBinary.Node{person("111111111111111"), person("222222222222222")},
+		}},
+	}}}
+	eng.onCallRaw(node)
+	if len(got) != 1 || got[0].CallID != "G1" || got[0].Type != CallReminderLegacy || got[0].LinkToken != "" || len(got[0].Participants) != 2 {
+		t.Fatalf("reminders = %+v", got)
+	}
+	if want := time.UnixMilli(1798473151473); !got[0].Time.Equal(want) {
+		t.Fatalf("time = %v, want %v", got[0].Time, want)
 	}
 }

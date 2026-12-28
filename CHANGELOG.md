@@ -7,6 +7,12 @@ All notable changes to meowcaller, tracked per module. Format loosely follows
 
 ## [Unreleased]
 
+### engine, signaling — group calls we aren't in — `implemented`
+
+- A call reminder is a `<reminder>` with `ts` in milliseconds, as the server sent it on 2026-12-28. Only `<group_call_reminder>` was read, so `OnCallReminder` never fired, for call links either.
+- New `Client.RestoreJoinableCalls`: calls that were joinable when the app last ran, as WA Web loads its ongoing calls from its database.
+- Unit tests pass; NOT VALIDATED live.
+
 ### signaling — group call heartbeat — `implemented`
 
 - The heartbeat goes to the call's JID, as WA Web's `GROUP_CALL_JID` does. It was sent to the same text as a plain string, which the server never acknowledged: it ended every group call about 67 s in with `group_call_ended` (seen live twice on 2026-12-28).

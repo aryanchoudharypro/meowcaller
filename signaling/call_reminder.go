@@ -8,7 +8,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-// ReminderType is the server's reason for a <group_call_reminder>.
+// ReminderType is the server's reason for a call <reminder>.
 type ReminderType int
 
 // Reminder types, in WA's order (WAWebVoipWaCallEnums.ServerReminderType).
@@ -31,7 +31,7 @@ var reminderTypeNames = map[string]ReminderType{
 	"link_creator_waiting_room_multiple_joined": ReminderWaitingRoomMultipleJoined,
 }
 
-// GroupCallReminder is a parsed <group_call_reminder>.
+// GroupCallReminder is a parsed call <reminder>. Timestamp is in milliseconds.
 type GroupCallReminder struct {
 	CallID      string
 	CallCreator types.JID
@@ -43,11 +43,12 @@ type GroupCallReminder struct {
 	WaitingRoom *WaitingRoom     // nil when absent
 }
 
-// ParseGroupCallReminder parses a <group_call_reminder>; parent is the
+// ParseGroupCallReminder parses a call <reminder>; parent is the
 // enclosing <call>, which may carry the type instead.
 func ParseGroupCallReminder(node, parent *waBinary.Node) (*GroupCallReminder, error) {
 	// Source of truth: wasm deserialize_group_call_reminder (func 14097, group_call.cc): call-id, call-creator, ts, waiting_room, group_info, type mapped through a 7-name table (func 13864).
-	if node == nil || node.Tag != "group_call_reminder" {
+	// Seen live 2026-12-28: the tag is <reminder>, and ts is in milliseconds.
+	if node == nil || node.Tag != "reminder" {
 		return nil, fmt.Errorf("signaling: parse group call reminder: unexpected node")
 	}
 	attrs := node.AttrGetter()

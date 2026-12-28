@@ -2185,7 +2185,7 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 	}
 	otherDevice := e.fromOtherCalleeDevice(kids[0].AttrGetter().OptionalString("call-id"), callNode.AttrGetter().OptionalJIDOrEmpty("from"))
 	switch kids[0].Tag {
-	case "group_call_reminder":
+	case "reminder":
 		e.onGroupCallReminder(callNode, &kids[0])
 		return false
 	case "enc_rekey":

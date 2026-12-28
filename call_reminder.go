@@ -22,8 +22,9 @@ const (
 	CallReminderWaitingRoomMultipleJoined = signaling.ReminderWaitingRoomMultipleJoined
 )
 
-// CallReminder is a server push about a call link: someone joined it, or is
-// waiting to be let in.
+// CallReminder is a server push about a call that is going on without us: a
+// group call we could join (CallReminderLegacy, no link token), or a call link
+// that someone joined or is waiting to be let into.
 type CallReminder struct {
 	CallID       string
 	CallCreator  types.JID
@@ -37,8 +38,9 @@ type CallReminder struct {
 }
 
 // OnCallReminder registers a callback for call reminders. WA Web shows them
-// as notifications: "joined your call link" (Join call) or "is waiting"
-// (Open waiting room); it ignores ones without a link token.
+// as notifications: "joined your call link" (Join call), "is waiting" (Open
+// waiting room), or how many people are on a group call it still lists as
+// ongoing (WAWebGroupCallReminderNotification).
 func (c *Client) OnCallReminder(fn func(CallReminder)) {
 	if c == nil || c.eng == nil {
 		return
@@ -57,7 +59,7 @@ func (e *engine) onGroupCallReminder(callNode, node *waBinary.Node) {
 	}
 	out := CallReminder{CallID: r.CallID, CallCreator: r.CallCreator, Type: r.Type, TypeName: r.TypeName, LinkToken: r.LinkToken}
 	if r.Timestamp > 0 {
-		out.Time = time.Unix(r.Timestamp, 0)
+		out.Time = time.UnixMilli(r.Timestamp)
 	}
 	if r.WaitingRoom != nil {
 		out.Video = r.WaitingRoom.Media == signaling.CallLinkMediaVideo

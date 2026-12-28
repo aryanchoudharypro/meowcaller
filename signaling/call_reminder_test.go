@@ -10,7 +10,7 @@ import (
 
 func TestParseGroupCallReminderType(t *testing.T) {
 	creator := types.NewJID("1", types.HiddenUserServer)
-	node := waBinary.Node{Tag: "group_call_reminder", Attrs: waBinary.Attrs{
+	node := waBinary.Node{Tag: "reminder", Attrs: waBinary.Attrs{
 		"call-id": "C1", "call-creator": creator, "ts": "1700000000", "type": "link_creator_waiting_room_joined",
 	}}
 	r, err := ParseGroupCallReminder(&node, nil)

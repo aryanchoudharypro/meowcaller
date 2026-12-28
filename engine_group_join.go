@@ -61,6 +61,34 @@ func (c *Client) OnJoinableCalls(fn func([]JoinableCall)) {
 	c.eng.mu.Unlock()
 }
 
+// RestoreJoinableCalls lists group calls that were joinable when the app last
+// ran. Call CheckOngoingCalls once connected to drop the ones that are over.
+func (c *Client) RestoreJoinableCalls(calls []JoinableCall) {
+	// Source of truth: WA Web WAWebVoipOngoingCallCollection loads its ongoing group calls from the message database at startup; WAWebVoipRevalidateOngoingCallsOnResume then checks them with the server.
+	if c == nil || c.eng == nil {
+		return
+	}
+	c.eng.restoreJoinable(calls)
+}
+
+func (e *engine) restoreJoinable(calls []JoinableCall) {
+	e.mu.Lock()
+	if e.joinable == nil {
+		e.joinable = map[string]JoinableCall{}
+	}
+	for _, call := range calls {
+		if _, known := e.joinable[call.CallID]; known || call.CallID == "" || call.Creator.IsEmpty() || e.calls[call.CallID] != nil {
+			continue
+		}
+		e.joinable[call.CallID] = call
+	}
+	notify, list := e.onJoinable, e.joinableListLocked(time.Now())
+	e.mu.Unlock()
+	if notify != nil {
+		notify(list)
+	}
+}
+
 // JoinOngoingCall joins a group call from JoinableCalls. Like WA's
 // joinOngoingCall it accepts the call late: the server then sends the roster
 // and relay, and a participant sends the call key.
